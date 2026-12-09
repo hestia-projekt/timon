@@ -161,10 +161,57 @@ function resolveTree(git: Git, rev: string): string | null {
 }
 
 /**
- * A squash (a GitHub squash merge, or `git merge --squash`) lands the branch
- * as a new commit. That commit does not have the branch head as an ancestor,
- * so ancestry cannot see it. It is that landing only when its tree is exactly
- * the clean merge of the branch onto the commit's parent.
+ * Tree of a clean merge of `head` onto `current`, or null when the merge
+ * conflicts or git cannot run it. Exit 0 prints one tree id. Exit 1 still
+ * prints a tree, with conflict stages after it: that tree is not the squash.
+ */
+function cleanMergeTree(git: Git, current: string, head: string): string | null {
+  const merged = git(['merge-tree', '--write-tree', '--end-of-options', current, head]);
+  if (merged.code !== 0) return null;
+  const produced = merged.stdout.split('\n')[0]?.trim().toLowerCase() ?? '';
+  return /^[0-9a-f]{40}$/.test(produced) ? produced : null;
+}
+
+/**
+ * Tree of merging every `head` onto `parent`, each merge clean, or null.
+ * `git merge-tree` only merges two commits, so each step but the last is
+ * wrapped in a dangling commit (no ref is moved) whose parents keep the next
+ * merge-base honest. The order is the commit ids: two non-overlapping
+ * branches commute, and an order that conflicts is not a proof.
+ */
+function integratedTree(git: Git, parent: string, heads: readonly string[]): string | null {
+  const ordered = [...heads].map((head) => head.toLowerCase()).sort();
+  let current = parent;
+  for (let i = 0; i < ordered.length; i++) {
+    const head = ordered[i]!;
+    if (!/^[0-9a-f]{40}$/.test(head)) return null;
+    const tree = cleanMergeTree(git, current, head);
+    if (!tree) return null;
+    if (i === ordered.length - 1) return tree;
+    const made = git([
+      '-c', 'user.name=Timon',
+      '-c', 'user.email=timon@localhost',
+      'commit-tree', tree,
+      '-p', current,
+      '-p', head,
+      '-m', 'timon merge guard',
+    ]);
+    if (made.code !== 0) return null;
+    const next = made.stdout.trim().toLowerCase();
+    if (!/^[0-9a-f]{40}$/.test(next)) return null;
+    current = next;
+  }
+  return null;
+}
+
+/**
+ * A squash (a GitHub squash merge, or `git merge --squash`) lands one or
+ * more branches as a new commit. That commit does not have the branch heads
+ * as ancestors, so ancestry cannot see it. It is that landing only when its
+ * tree is exactly the clean integration of every one of those heads onto the
+ * commit's parent. One head is that merge. Several heads are accepted only
+ * together: a tree that matches a single head, or a tree with an extra
+ * change, is not the squash of the set.
  *
  * `git patch-id --stable` is not that proof: it drops whitespace, so a commit
  * that reindents Python or YAML can pass, and it keeps hunk context, so a
@@ -172,30 +219,29 @@ function resolveTree(git: Git, rev: string): string | null {
  * every other empty diff and proves nothing. A conflict, a hand resolution,
  * or a git that cannot run the merge is not a proof either.
  */
-function carriesSquash(git: Git, head: string, commit: string): boolean {
+function carriesSquash(git: Git, heads: readonly string[], commit: string): boolean {
+  if (heads.length === 0) return false;
   // `resolveCommit` appends `^{commit}`. On `sha^` that becomes `sha^{commit}`,
   // which is sha itself: `^` then `{` is a peel, not the parent.
   const parentRev = git(['rev-parse', '--verify', '--quiet', '--end-of-options', `${commit}^`]);
   if (parentRev.code !== 0) return false;
   const parent = parentRev.stdout.trim().toLowerCase();
   if (!/^[0-9a-f]{40}$/.test(parent)) return false;
-  const base = git(['merge-base', '--end-of-options', head, parent]);
-  if (base.code !== 0) return false;
-  const basePoint = base.stdout.trim().toLowerCase();
-  if (!/^[0-9a-f]{40}$/.test(basePoint)) return false;
-  const headTree = resolveTree(git, head);
-  const baseTree = resolveTree(git, basePoint);
   const parentTree = resolveTree(git, parent);
   const commitTree = resolveTree(git, commit);
-  if (!headTree || !baseTree || !parentTree || !commitTree) return false;
-  if (headTree === baseTree || commitTree === parentTree) return false;
-  // Exit 0 is a clean merge and prints one tree id. Exit 1 still prints a
-  // tree, with conflict stages after it: that tree is not the squash.
-  const merged = git(['merge-tree', '--write-tree', '--end-of-options', parent, head]);
-  if (merged.code !== 0) return false;
-  const produced = merged.stdout.split('\n')[0]?.trim().toLowerCase() ?? '';
-  if (!/^[0-9a-f]{40}$/.test(produced)) return false;
-  return produced === commitTree;
+  if (!parentTree || !commitTree || commitTree === parentTree) return false;
+  for (const head of heads) {
+    const base = git(['merge-base', '--end-of-options', head, parent]);
+    if (base.code !== 0) return false;
+    const basePoint = base.stdout.trim().toLowerCase();
+    if (!/^[0-9a-f]{40}$/.test(basePoint)) return false;
+    const headTree = resolveTree(git, head);
+    const baseTree = resolveTree(git, basePoint);
+    // A head with no diff against the parent proves nothing, alone or in a set.
+    if (!headTree || !baseTree || headTree === baseTree) return false;
+  }
+  const produced = integratedTree(git, parent, heads);
+  return produced !== null && produced === commitTree;
 }
 
 /** What the closing of a `merge` task could prove about the branches it integrates. */
@@ -216,8 +262,10 @@ export type MergeCloseVerdict = {
  *
  * A real merge or a fast-forward makes the branch head an ancestor of that
  * sha. A squash does not: the proof is then that the sha itself is in the
- * base and its tree is the clean merge of the branch onto that commit's
- * parent. Anything less still refuses.
+ * base and its tree is the clean integration of every source branch that is
+ * still outside the base onto that commit's parent. One squash may carry
+ * several of those branches; a tree that matches only one of them does not.
+ * Anything less still refuses.
  *
  * Checking the merge task's own `timon/merge/<id>` branch would prove nothing:
  * it starts from the base, so it is "contained" even when the merger did no
@@ -255,21 +303,33 @@ export function evaluateMergeClose(input: {
       undecided,
       squashed: [],
     });
-    // The sha is on the base, but it is not this branch's squash. Saying the
-    // branch was not merged would be false: a hand-resolved squash, or a diff
-    // git could not reproduce, is refused because it is not proven.
-    const squashUnproven = (branch: string, head: string): MergeCloseVerdict => ({
-      refusal:
-        `Merge guard: branch ${branch} (head ${head.slice(0, 12)}) is not contained in ${baseBranch} ` +
-        `at commit ${sha}, and that commit does not prove a squash of the branch. A squash is accepted ` +
-        `only when its tree is exactly the clean merge of the branch onto the commit's parent, whitespace ` +
-        `included. A different change, a hand-resolved conflict, an empty diff, or a diff git could not ` +
-        `check is refused; that does not mean the branch was never merged. Integrate the branch from your ` +
-        `worktree and close with the full sha of \`git rev-parse ${baseBranch}\`, or close with the full ` +
-        `sha of the squash commit itself once it is in ${baseBranch} and passes that check.`,
-      undecided,
-      squashed: [],
-    });
+    // The sha is on the base, but it is not this squash. Saying the branches
+    // were not merged would be false: a hand-resolved squash, a tree that
+    // carries only some of the branches, or a diff git could not reproduce,
+    // is refused because it is not proven.
+    const squashUnproven = (pending: readonly { branch: string; head: string }[]): MergeCloseVerdict => {
+      const listed = pending.map((h) => `${h.branch} (head ${h.head.slice(0, 12)})`).join(', ');
+      const one = pending.length === 1;
+      return {
+        refusal: one
+          ? `Merge guard: branch ${listed} is not contained in ${baseBranch} ` +
+            `at commit ${sha}, and that commit does not prove a squash of the branch. A squash is accepted ` +
+            `only when its tree is exactly the clean merge of the branch onto the commit's parent, whitespace ` +
+            `included. A different change, a hand-resolved conflict, an empty diff, or a diff git could not ` +
+            `check is refused; that does not mean the branch was never merged. Integrate the branch from your ` +
+            `worktree and close with the full sha of \`git rev-parse ${baseBranch}\`, or close with the full ` +
+            `sha of the squash commit itself once it is in ${baseBranch} and passes that check.`
+          : `Merge guard: branches ${listed} are not contained in ${baseBranch} ` +
+            `at commit ${sha}, and that commit does not prove a squash of those branches. A single squash is accepted ` +
+            `only when its tree is exactly the clean integration of all of them onto the commit's parent, whitespace ` +
+            `included. A tree that misses one of them, adds another change, resolves a conflict by hand, is empty, ` +
+            `or that git could not check is refused; that does not mean the branches were never merged. Integrate the ` +
+            `branches from your worktree and close with the full sha of \`git rev-parse ${baseBranch}\`, or close with the ` +
+            `full sha of the squash commit itself once it is in ${baseBranch} and passes that check.`,
+        undecided,
+        squashed: [],
+      };
+    };
     // No sha yet: a branch outside the base cannot be a proven squash.
     if (!sha) {
       const missing = heads.find((h) => !h.contained);
@@ -297,16 +357,18 @@ export function evaluateMergeClose(input: {
     }
     if (inBase === null) undecided.push(`ancestry of ${sha} unknown`);
     const squashed: string[] = [];
+    // Every branch still outside the base has to land in this one commit.
+    // Comparing the tree to each branch alone refuses a clean squash of the
+    // set, and accepting a tree that matches only one of them would close
+    // without the others.
+    const pending = heads.filter((h) => !h.contained);
+    if (pending.length > 0) {
+      if (inBase !== true) return outside(pending[0]!.branch, pending[0]!.head);
+      if (!carriesSquash(git, pending.map((h) => h.head), commit)) return squashUnproven(pending);
+      squashed.push(...pending.map((h) => h.branch));
+    }
     for (const { branch, head, contained } of heads) {
-      if (!contained) {
-        // Outside for certain. Unknown ancestry of the sha is not a proof, and
-        // a merge git cannot reproduce is not one either.
-        if (inBase === true && carriesSquash(git, head, commit)) {
-          squashed.push(branch);
-          continue;
-        }
-        return inBase === true ? squashUnproven(branch, head) : outside(branch, head);
-      }
+      if (!contained) continue;
       const carries = isAncestor(git, head, commit);
       if (carries === false) {
         return {
@@ -453,9 +515,9 @@ export function effectiveMergeSha(task: TaskRow, sha: string | null | undefined,
  * Whether a `merge` task may go DONE with `sha` (TODO #1012). The daemon proves
  * the merge itself instead of trusting the merger: the sha must be in the base,
  * it must be the landing of every source branch (the branch head is its
- * ancestor, or the sha is a squash of that branch), and no other task may
- * already carry it. What git cannot decide (branch deleted, git missing) is
- * let through, as before, and logged.
+ * ancestor, or the sha is one clean squash of every branch still outside the
+ * base), and no other task may already carry it. What git cannot decide
+ * (branch deleted, git missing) is let through, as before, and logged.
  *
  * One exception to the last rule (TODO #1053): a `code-group` merge whose
  * source branches were all in the base already has no merge of its own to
@@ -474,7 +536,10 @@ export function mergeCloseRefusal(task: TaskRow, sha: string | null): string | n
   });
   if (sources.length === 0) verdict.undecided.push('no source branch found in its dependencies');
   const owner = sha ? mergedShaOwner(task, sha) : null;
-  const allSourcesProven = sources.length > 1 && verdict.refusal === null && verdict.undecided.length === 0;
+  // The shared-sha exception is ancestry only. A squash, of one branch or of
+  // several, is a landing of its own: another task must not close on it.
+  const allSourcesProven = sources.length > 1 && verdict.refusal === null
+    && verdict.undecided.length === 0 && verdict.squashed.length === 0;
   if (sha && owner && !allSourcesProven) {
     // Another user's task is not named: its id and title are theirs.
     const which = owner.sameOwner ? `task ${owner.id} ("${owner.title}")` : 'another task';
@@ -487,7 +552,10 @@ export function mergeCloseRefusal(task: TaskRow, sha: string | null): string | n
   }
   if (owner) console.warn(`[merge-guard] task ${task.id}: sha ${sha} shared with task ${owner.id}, accepted as every source branch is in the base`);
   if (!verdict.refusal && verdict.squashed.length > 0) {
-    console.warn(`[merge-guard] task ${task.id}: ${verdict.squashed.join(', ')} is not an ancestor of ${task.base_branch}; accepted because ${sha} is in the base and its tree is the clean merge of the branch onto that commit's parent`);
+    const landing = verdict.squashed.length === 1
+      ? 'the clean merge of the branch onto that commit\'s parent'
+      : 'the clean integration of those branches onto that commit\'s parent';
+    console.warn(`[merge-guard] task ${task.id}: ${verdict.squashed.join(', ')} is not an ancestor of ${task.base_branch}; accepted because ${sha} is in the base and its tree is ${landing}`);
   }
   if (verdict.undecided.length > 0) {
     console.warn(`[merge-guard] task ${task.id}: merge not fully verified (${verdict.undecided.join('; ')})`);
