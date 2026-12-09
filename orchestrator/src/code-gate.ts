@@ -127,17 +127,17 @@ export function shaInBase(
   }
 }
 
-type Git = (args: string[], input?: string) => { code: number; stdout: string };
+type Git = (args: string[]) => { code: number; stdout: string };
 
 function gitIn(repoPath: string): Git {
-  return (args, input) => getHost().exec('git', args, {
+  return (args) => getHost().exec('git', args, {
     cwd: repoPath,
     timeout: 5_000,
-    // A diff can be larger than the 1 MB default; over the cap the call fails
-    // and a squash is not proven, which refuses the close.
+    // A conflicted merge-tree lists every path. Over the cap the call fails
+    // and a squash is not proven, which refuses the close. A throw would
+    // instead skip the guard.
     maxBuffer: 8 * 1024 * 1024,
-    stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'],
-    ...(input === undefined ? {} : { input }),
+    stdio: ['ignore', 'pipe', 'ignore'],
   });
 }
 
@@ -152,38 +152,50 @@ function isAncestor(git: Git, ancestor: string, descendant: string): boolean | n
   return r.code === 0 ? true : r.code === 1 ? false : null;
 }
 
-/** Patch-id of the diff from `from` to `to`. `''` is an empty diff, which
- *  proves nothing; `null` means git could not compute it. */
-function patchId(git: Git, from: string, to: string): string | null {
-  const diff = git(['diff', '--no-renames', '--end-of-options', from, to]);
-  if (diff.code !== 0) return null;
-  if (diff.stdout.length === 0) return '';
-  const id = git(['patch-id', '--stable'], diff.stdout);
-  if (id.code !== 0) return null;
-  const found = /^([0-9a-f]{40})\b/i.exec(id.stdout.trim());
-  return found ? found[1]!.toLowerCase() : null;
+/** Tree of `rev`, or null when git cannot resolve it. */
+function resolveTree(git: Git, rev: string): string | null {
+  const r = git(['rev-parse', '--verify', '--quiet', '--end-of-options', `${rev}^{tree}`]);
+  if (r.code !== 0) return null;
+  const tree = r.stdout.trim().toLowerCase();
+  return /^[0-9a-f]{40}$/.test(tree) ? tree : null;
 }
 
 /**
  * A squash (a GitHub squash merge, or `git merge --squash`) lands the branch
  * as a new commit. That commit does not have the branch head as an ancestor,
- * so ancestry cannot see it. It is that landing when its own diff is the
- * branch's cumulative diff against the same parent. An empty diff matches
- * every other empty diff and proves nothing.
+ * so ancestry cannot see it. It is that landing only when its tree is exactly
+ * the clean merge of the branch onto the commit's parent.
+ *
+ * `git patch-id --stable` is not that proof: it drops whitespace, so a commit
+ * that reindents Python or YAML can pass, and it keeps hunk context, so a
+ * clean squash fails once the base edits a nearby line. An empty diff matches
+ * every other empty diff and proves nothing. A conflict, a hand resolution,
+ * or a git that cannot run the merge is not a proof either.
  */
 function carriesSquash(git: Git, head: string, commit: string): boolean {
+  // `resolveCommit` appends `^{commit}`. On `sha^` that becomes `sha^{commit}`,
+  // which is sha itself: `^` then `{` is a peel, not the parent.
   const parentRev = git(['rev-parse', '--verify', '--quiet', '--end-of-options', `${commit}^`]);
   if (parentRev.code !== 0) return false;
-  const parent = parentRev.stdout.trim();
-  if (!/^[0-9a-f]{40}$/i.test(parent)) return false;
+  const parent = parentRev.stdout.trim().toLowerCase();
+  if (!/^[0-9a-f]{40}$/.test(parent)) return false;
   const base = git(['merge-base', '--end-of-options', head, parent]);
   if (base.code !== 0) return false;
-  const basePoint = base.stdout.trim();
-  if (!/^[0-9a-f]{40}$/i.test(basePoint)) return false;
-  const branchPatch = patchId(git, basePoint, head);
-  const commitPatch = patchId(git, parent, commit);
-  if (!branchPatch || !commitPatch) return false;
-  return branchPatch === commitPatch;
+  const basePoint = base.stdout.trim().toLowerCase();
+  if (!/^[0-9a-f]{40}$/.test(basePoint)) return false;
+  const headTree = resolveTree(git, head);
+  const baseTree = resolveTree(git, basePoint);
+  const parentTree = resolveTree(git, parent);
+  const commitTree = resolveTree(git, commit);
+  if (!headTree || !baseTree || !parentTree || !commitTree) return false;
+  if (headTree === baseTree || commitTree === parentTree) return false;
+  // Exit 0 is a clean merge and prints one tree id. Exit 1 still prints a
+  // tree, with conflict stages after it: that tree is not the squash.
+  const merged = git(['merge-tree', '--write-tree', '--end-of-options', parent, head]);
+  if (merged.code !== 0) return false;
+  const produced = merged.stdout.split('\n')[0]?.trim().toLowerCase() ?? '';
+  if (!/^[0-9a-f]{40}$/.test(produced)) return false;
+  return produced === commitTree;
 }
 
 /** What the closing of a `merge` task could prove about the branches it integrates. */
@@ -192,7 +204,7 @@ export type MergeCloseVerdict = {
   refusal: string | null;
   /** What git could not decide (missing branch, git failure): logged, never refused. */
   undecided: string[];
-  /** Source branches proven by a squash diff: their head is not an ancestor of the base. */
+  /** Source branches proven by a clean squash: their head is not an ancestor of the base. */
   squashed: string[];
 };
 
@@ -204,7 +216,8 @@ export type MergeCloseVerdict = {
  *
  * A real merge or a fast-forward makes the branch head an ancestor of that
  * sha. A squash does not: the proof is then that the sha itself is in the
- * base and its diff is the branch's changes. Anything less still refuses.
+ * base and its tree is the clean merge of the branch onto that commit's
+ * parent. Anything less still refuses.
  *
  * Checking the merge task's own `timon/merge/<id>` branch would prove nothing:
  * it starts from the base, so it is "contained" even when the merger did no
@@ -242,6 +255,21 @@ export function evaluateMergeClose(input: {
       undecided,
       squashed: [],
     });
+    // The sha is on the base, but it is not this branch's squash. Saying the
+    // branch was not merged would be false: a hand-resolved squash, or a diff
+    // git could not reproduce, is refused because it is not proven.
+    const squashUnproven = (branch: string, head: string): MergeCloseVerdict => ({
+      refusal:
+        `Merge guard: branch ${branch} (head ${head.slice(0, 12)}) is not contained in ${baseBranch} ` +
+        `at commit ${sha}, and that commit does not prove a squash of the branch. A squash is accepted ` +
+        `only when its tree is exactly the clean merge of the branch onto the commit's parent, whitespace ` +
+        `included. A different change, a hand-resolved conflict, an empty diff, or a diff git could not ` +
+        `check is refused; that does not mean the branch was never merged. Integrate the branch from your ` +
+        `worktree and close with the full sha of \`git rev-parse ${baseBranch}\`, or close with the full ` +
+        `sha of the squash commit itself once it is in ${baseBranch} and passes that check.`,
+      undecided,
+      squashed: [],
+    });
     // No sha yet: a branch outside the base cannot be a proven squash.
     if (!sha) {
       const missing = heads.find((h) => !h.contained);
@@ -272,10 +300,12 @@ export function evaluateMergeClose(input: {
     for (const { branch, head, contained } of heads) {
       if (!contained) {
         // Outside for certain. Unknown ancestry of the sha is not a proof, and
-        // a diff git cannot compute is not one either: the old answer stands.
-        if (inBase !== true || !carriesSquash(git, head, commit)) return outside(branch, head);
-        squashed.push(branch);
-        continue;
+        // a merge git cannot reproduce is not one either.
+        if (inBase === true && carriesSquash(git, head, commit)) {
+          squashed.push(branch);
+          continue;
+        }
+        return inBase === true ? squashUnproven(branch, head) : outside(branch, head);
       }
       const carries = isAncestor(git, head, commit);
       if (carries === false) {
@@ -457,7 +487,7 @@ export function mergeCloseRefusal(task: TaskRow, sha: string | null): string | n
   }
   if (owner) console.warn(`[merge-guard] task ${task.id}: sha ${sha} shared with task ${owner.id}, accepted as every source branch is in the base`);
   if (!verdict.refusal && verdict.squashed.length > 0) {
-    console.warn(`[merge-guard] task ${task.id}: ${verdict.squashed.join(', ')} is not an ancestor of ${task.base_branch}; accepted because ${sha} is in the base and carries the same changes`);
+    console.warn(`[merge-guard] task ${task.id}: ${verdict.squashed.join(', ')} is not an ancestor of ${task.base_branch}; accepted because ${sha} is in the base and its tree is the clean merge of the branch onto that commit's parent`);
   }
   if (verdict.undecided.length > 0) {
     console.warn(`[merge-guard] task ${task.id}: merge not fully verified (${verdict.undecided.join('; ')})`);
