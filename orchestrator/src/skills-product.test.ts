@@ -87,7 +87,7 @@ test('the shipped text holds nothing of the machine it was written on', () => {
 test('the closing protocol is there: done with a comment, block, verdict, full sha, no hand-made chaining', () => {
   freshSeed();
   const task = getSkill('timon-task')!.content;
-  for (const needle of ['TASK_ID', 'timon task done', 'timon task block', '--comment-file', '--merged-sha', '40 hex', 'never create a follow-up']) {
+  for (const needle of ['TASK_ID', 'timon task done', 'timon task block', '--comment-file', '--merged-sha', '40 or 64 hex', 'never create a follow-up']) {
     assert.ok(task.includes(needle), `timon-task misses ${needle}`);
   }
   const worktree = getSkill('timon-worktree')!.content;

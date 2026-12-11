@@ -139,7 +139,7 @@ export type PluginTaskDoneInput = {
     comment: string;
     /** Human-facing one-liner shown on the board. */
     summary?: string;
-    /** 7–40 hex chars; a `merge` task cannot be closed without it. */
+    /** 7–40 hex characters, or 64; a `merge` task cannot be closed without it. */
     mergedSha?: string;
 };
 /**

@@ -637,7 +637,7 @@ export function worktreeDirective(
       `message given with \`-m\` is kept. Moving the base below creates ` +
       `no commit.\n\n` +
       `When your worktree is green, the final move:\n\n${finish}\n\n` +
-      `Then use that FULL sha (40 hex) for \`timon task done --merged-sha\`.`,
+      `Then use that FULL sha (40 or 64 hex) for \`timon task done --merged-sha\`.`,
     );
   }
   return parts.join('');

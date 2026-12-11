@@ -52,7 +52,7 @@
     "attachment_invalid": "Adjunto no válido.",
     "attachment_not_found": "Adjunto no encontrado.",
     "attachment_write_failed": "No se pudo guardar el archivo. Vuelve a intentarlo.",
-    "sha_invalid": "El identificador del commit debe tener de 7 a 40 caracteres hexadecimales.",
+    "sha_invalid": "El identificador del commit debe tener de 7 a 40 caracteres hexadecimales, o 64.",
     "task_not_mergeable": "Solo una tarea de código o de merge puede marcarse como integrada.",
     "task_delete_failed": "No se pudo eliminar la tarea. Vuelve a intentarlo.",
     "steer_self": "Una misión no puede redirigir su propio turno: actúa según la instrucción.",

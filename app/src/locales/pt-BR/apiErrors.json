@@ -52,7 +52,7 @@
     "attachment_invalid": "Anexo inválido.",
     "attachment_not_found": "Anexo não encontrado.",
     "attachment_write_failed": "Não foi possível armazenar o arquivo. Tente novamente.",
-    "sha_invalid": "O id do commit deve ter de 7 a 40 caracteres hexadecimais.",
+    "sha_invalid": "O id do commit deve ter de 7 a 40 caracteres hexadecimais, ou 64.",
     "task_not_mergeable": "Somente uma tarefa de código ou de merge pode ser marcada como integrada.",
     "task_delete_failed": "Não foi possível excluir a tarefa. Tente novamente.",
     "steer_self": "Uma missão não pode redirecionar o próprio turno: aja de acordo com a instrução.",

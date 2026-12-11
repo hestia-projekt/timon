@@ -52,7 +52,7 @@
     "attachment_invalid": "Allegato non valido.",
     "attachment_not_found": "Allegato non trovato.",
     "attachment_write_failed": "Non è stato possibile salvare il file. Riprova.",
-    "sha_invalid": "L’id del commit deve avere da 7 a 40 caratteri esadecimali.",
+    "sha_invalid": "L’id del commit deve avere da 7 a 40 caratteri esadecimali, oppure 64.",
     "task_not_mergeable": "Solo un’attività di codice o di merge può essere contrassegnata come integrata.",
     "task_delete_failed": "Non è stato possibile eliminare l’attività. Riprova.",
     "steer_self": "Una missione non può reindirizzare il proprio turno: esegui invece l’istruzione.",

@@ -378,7 +378,7 @@ async function spawnMergeTask(review: TaskRow): Promise<void> {
     `   own \`npm run typecheck\` when it has one (its pre-step generates files git ignores, missing from`,
     `   a fresh worktree), otherwise \`npx tsc --noEmit\`. A type error is never "pre-existing" without proof on the base.`,
     `3. Move \`${base}\` with the command given at the end of the brief (by reference, never a`,
-    `   fast-forward of the main repo's HEAD), read it back, then take the FULL sha (40 hex)`,
+    `   fast-forward of the main repo's HEAD), read it back, then take the FULL sha (40 or 64 hex)`,
     `   for \`timon task done --merged-sha\`.`,
     `4. Non-trivial conflict or broken build → do NOT force it: leave the task BLOCKED with the reason (the orchestrator will escalate).`,
     `5. Never delete a file your branch does not ask to delete: an automatic`,

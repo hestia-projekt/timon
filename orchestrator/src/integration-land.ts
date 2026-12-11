@@ -96,7 +96,7 @@ function refuse(status: number, code: LandRefusalCode, reason: string, files?: s
   return { ok: false, status, code, reason, ...(files ? { files } : {}) };
 }
 
-const SHA = /^[0-9a-f]{40,64}$/;
+const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const UNDER_WAY: ReadonlySet<TaskRow['status']> = new Set(['PENDING', 'IN_PROGRESS']);
 
 async function git(cwd: string, args: string[], timeout = 30_000): Promise<ExecResult> {

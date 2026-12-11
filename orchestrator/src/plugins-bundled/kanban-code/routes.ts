@@ -17,7 +17,7 @@ import { createTaskWorktree, detachTaskWorktree, disposeTaskWorktree, WorktreeSe
 import { rejectIfDenied, requireAuth, viewerFromRequest } from '../../users/identity.js';
 import { isOwnMissionTask } from '../kanban/own-task.js';
 import { crossProjectRefusal, rejectCrossProject } from '../kanban/project-fence.js';
-import { mergeCloseDecision, recordAcceptedSquashHeads } from '../../code-gate.js';
+import { MERGED_SHA_RE, mergeCloseDecision, recordAcceptedSquashHeads } from '../../code-gate.js';
 import { pullRequestCloseRefusal } from '../kanban/routes.js';
 import { parseMergedShaBody, parseWorktreeCreateBody, parseWorktreeDetachBody } from '../kanban/task-write-bodies.js';
 import { apiError } from '../../api-error.js';
@@ -92,8 +92,8 @@ export function registerRoutes(app: Router): void {
     if (!task) { res.status(404).json(apiError('not_found', 'not found')); return; }
     if (rejectCrossProject(req, res, task)) return;
     const sha = typeof parsed.value.sha === 'string' ? parsed.value.sha : undefined;
-    if (!sha || !/^[0-9a-f]{7,40}$/i.test(sha)) {
-      res.status(400).json(apiError('sha_invalid', 'sha (7-40 hex chars) required'));
+    if (!sha || !MERGED_SHA_RE.test(sha)) {
+      res.status(400).json(apiError('sha_invalid', 'sha (7-40 hex characters, or 64) required'));
       return;
     }
     // `timon task done --merged-sha` records here first: a merge that is not

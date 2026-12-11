@@ -48,6 +48,7 @@ export const TASK_UPDATE_FIELDS = {
   /** Explicit erasure, winning over override values in the same body. */
   clear_fallback: z.boolean(),
   clear_permission_mode: z.boolean(),
+  /** Shape checked by the route: 7–40 hex characters, or 64. */
   merged_commit_sha: z.string(),
   /** A TO DO idea (number) to attach, `null` to detach; checked against the caller's scope. */
   todo_id: z.unknown(),

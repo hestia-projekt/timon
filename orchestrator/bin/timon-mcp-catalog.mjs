@@ -354,7 +354,7 @@ const TOOLS = [
         done_comment: { type: 'string' },
         merged_commit_sha: {
           type: 'string',
-          description: "Merge commit SHA (7-40 hex). Required to close a type='merge' task as DONE: the merge guard refuses DONE without this sha.",
+          description: "Merge commit SHA (7-40 hex, or 64). Required to close a type='merge' task as DONE: the merge guard refuses DONE without this sha.",
         },
         type: {
           type: 'string',
@@ -415,7 +415,7 @@ const TOOLS = [
         merged_sha: {
           type: 'string',
           description:
-            'Merge commit sha (7-40 hex, prefer the full 40 from `git rev-parse HEAD`). ' +
+            'Merge commit sha (7-40 hex, or 64; prefer the full id from `git rev-parse HEAD`). ' +
             'Mandatory to close a `merge` task and a `code-self` pipeline: without it ' +
             'the guard sends the task back to BLOCKED.',
         },

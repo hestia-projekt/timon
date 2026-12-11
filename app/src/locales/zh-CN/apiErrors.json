@@ -54,7 +54,7 @@
     "attachment_invalid": "附件无效。",
     "attachment_not_found": "未找到附件。",
     "attachment_write_failed": "无法保存文件。请重试。",
-    "sha_invalid": "提交 ID 必须包含 7 到 40 个十六进制字符。",
+    "sha_invalid": "提交 ID 必须为 7 到 40 个十六进制字符，或 64 个。",
     "task_not_mergeable": "只有代码任务或合并任务才能标记为已合并。",
     "task_delete_failed": "无法删除任务。请重试。",
     "steer_self": "任务会话无法调整自身当前轮次的方向。请直接执行该指令。",
