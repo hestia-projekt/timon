@@ -59,7 +59,8 @@ import {
   canonicalizePermissionMode, RESTRICTED, taskOverrideRefusal,
 } from '../users/privileged-overrides.js';
 import { scopedDb } from '../users/scoped-db.js';
-import { closeTask, codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal, mergedShaRefusal, pullRequestCloseRefusal } from '../plugins-bundled/kanban/routes.js';
+import { mergeCloseDecision, recordAcceptedSquashHeads } from '../code-gate.js';
+import { closeTask, codeCloseRefusal, effectiveMergeSha, mergedShaRefusal, pullRequestCloseRefusal } from '../plugins-bundled/kanban/routes.js';
 import {
   backendRefusal, isPlausibleGitRef, pipelineRefusal, planGroupRefusal, projectRefusal,
 } from '../plugins-bundled/kanban/task-field-guards.js';
@@ -137,8 +138,10 @@ function stringList(name: string, v: unknown): string[] | undefined {
 
 /** A row as a plugin reads it, with its links. Used by the facade and the events. */
 export function toPluginTask(t: TaskRow): PluginTask {
+  // The collector's source-head record is not part of the plugin task.
+  const { merged_source_heads: _recordedHeads, ...row } = t;
   return {
-    ...t, mirror: isMirrorTask(t), links: dbApi.listTaskExternalRefs([t.id]).map(toLink),
+    ...row, mirror: isMirrorTask(t), links: dbApi.listTaskExternalRefs([t.id]).map(toLink),
     attachment_count: countTaskAttachments([t]).get(t.id) ?? 0,
   } as PluginTask;
 }
@@ -539,8 +542,9 @@ export function tasksFor(scope: TaskCallerScope): ScopedTasks {
       if (shaRefusal) throw new PluginTaskError('invalid', shaRefusal);
       const prRefusal = pullRequestCloseRefusal(task);
       if (prRefusal) throw new PluginTaskError('conflict', prRefusal, 'pr_not_opened');
-      const mergeRefusal = mergeCloseRefusal(task, effectiveMergeSha(task, input.mergedSha, input.comment));
-      if (mergeRefusal) throw new PluginTaskError('conflict', mergeRefusal, 'merge_not_proven');
+      const closeSha = effectiveMergeSha(task, input.mergedSha, input.comment);
+      const decision = mergeCloseDecision(task, closeSha);
+      if (decision.refusal) throw new PluginTaskError('conflict', decision.refusal, 'merge_not_proven');
       const codeRefusal = codeCloseRefusal(task);
       if (codeRefusal) throw new PluginTaskError('conflict', codeRefusal, 'branch_unreviewable');
       return asPlugin(() => {
@@ -549,6 +553,7 @@ export function tasksFor(scope: TaskCallerScope): ScopedTasks {
           dbApi.setTaskMergedSha(task.id, input.mergedSha);
           task.merged_commit_sha = input.mergedSha;
         }
+        recordAcceptedSquashHeads(task, closeSha, decision);
         closeTask(task.id, task, 'DONE', { doneComment: input.comment.trim(), summary: input.summary?.trim() || undefined });
         return view(scoped.getTask(task.id)!);
       });

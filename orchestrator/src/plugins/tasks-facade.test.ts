@@ -6,6 +6,8 @@
  * widen what the assigned agent holds; and a mirror task is data, not work.
  */
 import { createTestAccount } from '../../tests/helpers/accounts.js';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -523,6 +525,48 @@ test('a task that runs, opened with nobody in front, takes the spawn approval an
   } finally {
     resetConfig();
     resetPluginPolicyState();
+    await dispose();
+  }
+});
+
+test('done() records the proven squash head', async () => {
+  const { createWorktree } = await import('../worktree.js');
+  const { forceRemoveTestWorktree } = await import('../worktree-fixture.js');
+  const { plugin, dispose } = await pluginWith(ALL);
+  const repo = join(process.env.TIMON_HOME!, `repo-${randomUUID()}`);
+  mkdirSync(repo, { recursive: true });
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-c', 'commit.gpgsign=false', ...args], {
+    cwd, encoding: 'utf8', stdio: 'pipe',
+  }).trim();
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'config', 'user.email', 't@example.invalid');
+  git(repo, 'config', 'user.name', 'T');
+  const token = randomUUID();
+  writeFileSync(join(repo, 'a.txt'), `base ${token}\n`);
+  git(repo, 'add', 'a.txt');
+  git(repo, 'commit', '-q', '-m', `base ${token}`);
+  agent('squash-worker', { cwd: repo, permission_mode: 'auto', allowed_tools: ['Read'], mcp_servers: [] });
+
+  const code = await asAda(() => plugin.kanban.add({ title: 'squash feature', agent: 'squash-worker', type: 'code', base: 'main' }));
+  const info = await createWorktree(code.id, repo, 'main');
+  try {
+    dbApi.setTaskWorktree(code.id, info.path, info.branch, info.base);
+    writeFileSync(join(info.path, `f-${token}`), `work ${token}\n`);
+    git(info.path, 'add', '.');
+    git(info.path, 'commit', '-q', '-m', `work ${token}`);
+    const featureHead = git(repo, 'rev-parse', info.branch);
+    git(repo, 'merge', '-q', '--squash', info.branch);
+    git(repo, 'commit', '-q', '-m', `squash ${token}`);
+    const squash = git(repo, 'rev-parse', 'HEAD');
+    const merge = await asAda(() => plugin.kanban.add({
+      title: 'squash merge', agent: 'squash-worker', type: 'merge', base: 'main', deps: [code.id],
+    }));
+    const closed = await asAda(() => plugin.kanban.done(merge.id, { comment: 'merged', mergedSha: squash }));
+    assert.equal(closed.status, 'DONE');
+    // The returned task omits the column. Removing recordAcceptedSquashHeads from done() leaves it null.
+    assert.equal(dbApi.getTask(merge.id)?.merged_source_heads, JSON.stringify([featureHead]));
+  } finally {
+    await forceRemoveTestWorktree(info);
     await dispose();
   }
 });

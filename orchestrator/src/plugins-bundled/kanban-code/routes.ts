@@ -17,7 +17,8 @@ import { createTaskWorktree, detachTaskWorktree, disposeTaskWorktree, WorktreeSe
 import { rejectIfDenied, requireAuth, viewerFromRequest } from '../../users/identity.js';
 import { isOwnMissionTask } from '../kanban/own-task.js';
 import { crossProjectRefusal, rejectCrossProject } from '../kanban/project-fence.js';
-import { mergeCloseRefusal, pullRequestCloseRefusal } from '../kanban/routes.js';
+import { mergeCloseDecision, recordAcceptedSquashHeads } from '../../code-gate.js';
+import { pullRequestCloseRefusal } from '../kanban/routes.js';
 import { parseMergedShaBody, parseWorktreeCreateBody, parseWorktreeDetachBody } from '../kanban/task-write-bodies.js';
 import { apiError } from '../../api-error.js';
 
@@ -100,9 +101,14 @@ export function registerRoutes(app: Router): void {
     // The sha of a PR task is the tip it published: none before `pr open`.
     const prRefusal = pullRequestCloseRefusal(task);
     if (prRefusal) { res.status(409).json(apiError('pr_not_opened', prRefusal, { detail: prRefusal })); return; }
-    const refusal = mergeCloseRefusal(task, sha);
-    if (refusal) { res.status(409).json(apiError('merge_not_proven', refusal, { detail: refusal })); return; }
+    const decision = mergeCloseDecision(task, sha);
+    if (decision.refusal) { res.status(409).json(apiError('merge_not_proven', decision.refusal, { detail: decision.refusal })); return; }
     dbApi.setTaskMergedSha(task.id, sha);
+    task.merged_commit_sha = sha;
+    // The same sha posted again, on a task already done, records the heads
+    // when this proof passes. That is the catch-up for a close that stored
+    // the sha before any source head was recorded.
+    recordAcceptedSquashHeads(task, sha, decision);
     res.json({ task: scope.getTask(task.id) });
   });
 }
