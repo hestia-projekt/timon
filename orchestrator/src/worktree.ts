@@ -697,8 +697,12 @@ function rawShas(refs: readonly string[]): string[] {
 /**
  * A recorded merge sha may prove a squash only once it sits in some other
  * holder (the base, the repository HEAD, or the remote target). The sha
- * string itself is not that holder. Equal tips count: a squash that is the
- * tip of `main` is in `main`.
+ * itself is not that holder. Close APIs store 7 to 40 hex, so a string
+ * compare with the full id leaves the short form in the list and
+ * `containedIn` then resolves it to this same commit. Each holder is
+ * resolved, and a raw id of this commit is dropped. Equal tips count: a
+ * squash that is the tip of `main` is in `main`. A holder git cannot
+ * resolve does not count, and the answer stays unknown.
  */
 async function shaSitsInHolders(
   repo: string,
@@ -706,9 +710,29 @@ async function shaSitsInHolders(
   holders: readonly string[],
   gc?: boolean,
 ): Promise<'yes' | 'no' | 'unknown'> {
-  const landing = holders.filter((holder) => holder.trim().toLowerCase() !== sha.toLowerCase());
-  if (landing.length === 0) return 'no';
-  return containedIn(repo, sha, landing, gc);
+  const id = await gitProbe(repo, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${sha}^{commit}`]);
+  const wanted = id.stdout.trim().toLowerCase();
+  if (id.timedOut || id.code !== 0 || !COMMIT_SHA.test(wanted)) return 'unknown';
+  const landing: string[] = [];
+  let unknown = false;
+  for (const holder of holders) {
+    const raw = holder.trim();
+    if (!raw) continue;
+    const probe = await gitProbe(repo, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${raw}^{commit}`]);
+    if (probe.timedOut || (probe.code !== 0 && probe.code !== 1)) {
+      unknown = true;
+      continue;
+    }
+    const resolved = probe.stdout.trim().toLowerCase();
+    if (probe.code !== 0 || !COMMIT_SHA.test(resolved)) continue;
+    // The declaration, shortened or not. A ref whose tip is this commit stays.
+    if (resolved === wanted && RAW_SHA.test(raw)) continue;
+    landing.push(raw);
+  }
+  if (landing.length === 0) return unknown ? 'unknown' : 'no';
+  const sits = await containedIn(repo, wanted, landing, gc);
+  if (unknown && sits !== 'yes') return 'unknown';
+  return sits;
 }
 
 /** `null` when git could not run the proof: a timeout or a throw is not a landing. */
