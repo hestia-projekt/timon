@@ -10,7 +10,7 @@ import { z } from 'zod';
 import { AgentConfig, isRunning, killAgent, listAgents } from '../../agent.js';
 import { backendIdForModel, catalogClaimsModel } from '../../backends/catalog.js';
 import { asBackendName, backendCatalog } from '../../backends/index.js';
-import { codeCloseRefusal, effectiveMergeSha, evaluateCodeDone, inspectGitBranch, mergeCloseRefusal, pullRequestCloseRefusal, recordAcceptedSquashHeads, shaInBase, taskRepo } from '../../code-gate.js';
+import { codeCloseRefusal, effectiveMergeSha, evaluateCodeDone, inspectGitBranch, mergeCloseDecision, pullRequestCloseRefusal, recordAcceptedSquashHeads, shaInBase, taskRepo } from '../../code-gate.js';
 export { codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal, pullRequestCloseRefusal } from '../../code-gate.js';
 import { config } from '../../config/load.js';
 import { FALLBACK_SCOPES, TASK_TYPES, db, dbApi, isCodeOnlyPipeline, isFallbackScope, isTaskType, normalizeTaskStatusInput, rowVisible, type MissionRunnerRow, type TaskDeleteOutcome, type TaskDeleteResult, type TaskRow, type TaskType } from '../../db.js';
@@ -485,16 +485,20 @@ export function mergedShaRefusal(task: TaskRow, sha: string): string | null {
   return `Commit ${sha} is not in ${task.base_branch} of this repository. Check the sha of the merge.`;
 }
 
-/** Answers 409 when a `merge` or `full` code task may not go DONE yet; true if it did. */
-function rejectUnprovenClose(res: express.Response, task: TaskRow, sha: string | null): boolean {
+/**
+ * Answers 409 when a `merge` or `full` code task may not go DONE yet.
+ * Null when it did. The source heads are the guard's own proof, so the caller
+ * records them without proving the same sha again.
+ */
+function rejectUnprovenClose(res: express.Response, task: TaskRow, sha: string | null): readonly string[] | null {
   // First: until its pull request is open, the PR task has nothing to prove.
   const prRefusal = pullRequestCloseRefusal(task);
-  if (prRefusal) { res.status(409).json(apiError('pr_not_opened', prRefusal, { detail: prRefusal })); return true; }
-  const mergeRefusal = mergeCloseRefusal(task, sha);
-  if (mergeRefusal) { res.status(409).json(apiError('merge_not_proven', mergeRefusal, { detail: mergeRefusal })); return true; }
+  if (prRefusal) { res.status(409).json(apiError('pr_not_opened', prRefusal, { detail: prRefusal })); return null; }
+  const decision = mergeCloseDecision(task, sha);
+  if (decision.refusal) { res.status(409).json(apiError('merge_not_proven', decision.refusal, { detail: decision.refusal })); return null; }
   const codeRefusal = codeCloseRefusal(task);
-  if (codeRefusal) { res.status(409).json(apiError('branch_unreviewable', codeRefusal, { detail: codeRefusal })); return true; }
-  return false;
+  if (codeRefusal) { res.status(409).json(apiError('branch_unreviewable', codeRefusal, { detail: codeRefusal })); return null; }
+  return decision.sourceHeads;
 }
 
 export function closeTask(
@@ -1441,7 +1445,8 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
     }
     const declaredSha = typeof body.merged_sha === 'string' ? body.merged_sha : null;
     const provenSha = effectiveMergeSha(task, declaredSha, comment);
-    if (rejectUnprovenClose(res, task, provenSha)) return;
+    const provenHeads = rejectUnprovenClose(res, task, provenSha);
+    if (provenHeads === null) return;
     if (body.merged_sha !== undefined) {
       // Set BEFORE the status: the merge guard refuses DONE on a
       // type='merge' task without a sha, and the reverse order degrades the transition into BLOCKED.
@@ -1449,7 +1454,7 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
       // The gate must inspect the SHA just persisted, not the earlier snapshot.
       task.merged_commit_sha = body.merged_sha;
     }
-    recordAcceptedSquashHeads(task, provenSha);
+    recordAcceptedSquashHeads(task, provenSha, { refusal: null, sourceHeads: provenHeads });
     // Plain 1st line: it is the contract of `parseReviewVerdict`, which survives
     // the truncation of everything that follows. It is not doubled if the agent has
     // already written it itself.
@@ -1520,10 +1525,12 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
       res.status(409).json(apiError('sha_not_in_base', `Commit ${sha} is not in ${task.base_branch} of this repository. Check the sha of the merge.`, { sha, base: task.base_branch ?? '' }));
       return;
     }
-    // Not a tree proof: a merge made outside Timon may not be a clean squash.
-    // No source head is recorded, so the garbage collector keeps the worktree.
     dbApi.setTaskMergedSha(task.id, sha);
     task.merged_commit_sha = sha;
+    // A person asserting the merge: a sha the proof refuses still closes the task.
+    // Heads are recorded only when the proof accepts, and the collector proves
+    // them again before it removes a worktree.
+    recordAcceptedSquashHeads(task, sha);
     const note = found === 'contained'
       ? `Marked as merged outside Timon: ${sha} (found in ${task.base_branch}).`
       : `Marked as merged outside Timon: ${sha} (not found in the local ${task.base_branch ?? 'base'}: not verified, fetch to check).`;
@@ -1787,8 +1794,12 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
       const shaRefusal = mergedShaRefusal(task, sha);
       if (shaRefusal) { res.status(409).json(apiError('sha_not_in_base', shaRefusal, { sha, base: task.base_branch ?? '' })); return; }
     }
-    if (normalizeTaskStatusInput(body.status) === 'DONE' && task.status !== 'DONE'
-      && rejectUnprovenClose(res, task, effectiveMergeSha(task, sha, body.done_comment))) return;
+    // Heads from this one proof. An empty list is a close that proved nothing
+    // (not a merge, or ancestry): `[]` is truthy, so it must not be read as a refusal.
+    const closeSha = effectiveMergeSha(task, sha, body.done_comment);
+    const closing = normalizeTaskStatusInput(body.status) === 'DONE' && task.status !== 'DONE';
+    const provenHeads = closing ? rejectUnprovenClose(res, task, closeSha) : [];
+    if (provenHeads === null) return;
     // See creation: a non-numeric scheduled_at would go into the database as is.
     const sched = validateScheduledAt(body.scheduled_at);
     if (!sched.ok) {
@@ -1837,7 +1848,7 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
         // (code gate, transition, process stop). The non-terminal statuses
         // have neither a gate nor a process to stop.
         if (nextStatus === 'DONE' && task.status !== 'DONE') {
-          recordAcceptedSquashHeads(task, effectiveMergeSha(task, sha, body.done_comment));
+          recordAcceptedSquashHeads(task, closeSha, { refusal: null, sourceHeads: provenHeads });
         }
         if (nextStatus === 'DONE' || nextStatus === 'BLOCKED') {
           closeTask(req.params.id, task, nextStatus, {

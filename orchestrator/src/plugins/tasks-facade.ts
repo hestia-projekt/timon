@@ -59,8 +59,8 @@ import {
   canonicalizePermissionMode, RESTRICTED, taskOverrideRefusal,
 } from '../users/privileged-overrides.js';
 import { scopedDb } from '../users/scoped-db.js';
-import { recordAcceptedSquashHeads } from '../code-gate.js';
-import { closeTask, codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal, mergedShaRefusal, pullRequestCloseRefusal } from '../plugins-bundled/kanban/routes.js';
+import { mergeCloseDecision, recordAcceptedSquashHeads } from '../code-gate.js';
+import { closeTask, codeCloseRefusal, effectiveMergeSha, mergedShaRefusal, pullRequestCloseRefusal } from '../plugins-bundled/kanban/routes.js';
 import {
   backendRefusal, isPlausibleGitRef, pipelineRefusal, planGroupRefusal, projectRefusal,
 } from '../plugins-bundled/kanban/task-field-guards.js';
@@ -542,8 +542,9 @@ export function tasksFor(scope: TaskCallerScope): ScopedTasks {
       if (shaRefusal) throw new PluginTaskError('invalid', shaRefusal);
       const prRefusal = pullRequestCloseRefusal(task);
       if (prRefusal) throw new PluginTaskError('conflict', prRefusal, 'pr_not_opened');
-      const mergeRefusal = mergeCloseRefusal(task, effectiveMergeSha(task, input.mergedSha, input.comment));
-      if (mergeRefusal) throw new PluginTaskError('conflict', mergeRefusal, 'merge_not_proven');
+      const closeSha = effectiveMergeSha(task, input.mergedSha, input.comment);
+      const decision = mergeCloseDecision(task, closeSha);
+      if (decision.refusal) throw new PluginTaskError('conflict', decision.refusal, 'merge_not_proven');
       const codeRefusal = codeCloseRefusal(task);
       if (codeRefusal) throw new PluginTaskError('conflict', codeRefusal, 'branch_unreviewable');
       return asPlugin(() => {
@@ -552,7 +553,7 @@ export function tasksFor(scope: TaskCallerScope): ScopedTasks {
           dbApi.setTaskMergedSha(task.id, input.mergedSha);
           task.merged_commit_sha = input.mergedSha;
         }
-        recordAcceptedSquashHeads(task, effectiveMergeSha(task, input.mergedSha, input.comment));
+        recordAcceptedSquashHeads(task, closeSha, decision);
         closeTask(task.id, task, 'DONE', { doneComment: input.comment.trim(), summary: input.summary?.trim() || undefined });
         return view(scoped.getTask(task.id)!);
       });
