@@ -144,7 +144,7 @@ async function gitRead(repo: string, args: string[]): Promise<ExecResult> {
 async function refSha(repo: string, ref: string): Promise<string | null> {
   const r = await gitRead(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
   const sha = r.stdout.trim();
-  return r.code === 0 && /^[0-9a-f]{40,64}$/.test(sha) ? sha : null;
+  return r.code === 0 && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha) ? sha : null;
 }
 
 async function isAncestor(repo: string, ancestor: string, descendant: string): Promise<boolean> {

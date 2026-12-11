@@ -337,7 +337,7 @@ async function gitRead(repo: string, args: string[], maxBuffer = 4 * 1024 * 1024
 async function refSha(repo: string, ref: string): Promise<string | null> {
   const r = await gitRead(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
   const sha = r.stdout.trim();
-  return r.code === 0 && /^[0-9a-f]{40,64}$/.test(sha) ? sha : null;
+  return r.code === 0 && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha) ? sha : null;
 }
 
 const FIELD = '\x1f';

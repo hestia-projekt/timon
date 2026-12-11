@@ -873,7 +873,7 @@ export function sweepConflictScratch(deps: ForgeProposalDeps = {}): number {
 
 // ─── Publication ────────────────────────────────────────────────────────────
 
-const COMMIT_SHA = /^[0-9a-f]{40,64}$/;
+const COMMIT_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** What git or ssh says when the credentials do not reach the fork. */
 const ACCESS_REFUSED = /permission denied|permission to \S+ denied|repository not found|could not read from remote|authentication failed|\b403\b/i;
 

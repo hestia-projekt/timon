@@ -94,7 +94,7 @@ async function gitRead(repo: string, args: string[]): Promise<ExecResult> {
   }
 }
 
-const SHA = /^[0-9a-f]{40,64}$/;
+const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 async function refSha(repo: string, ref: string): Promise<string | null> {
   const r = await gitRead(repo, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
