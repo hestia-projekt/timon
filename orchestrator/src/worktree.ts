@@ -604,7 +604,8 @@ async function gitProbe(cwd: string, args: string[]): Promise<{ code: number; st
   }
 }
 
-const COMMIT_SHA = /^[0-9a-f]{40,64}$/;
+/** Full id git prints: SHA-1 is 40 hex, SHA-256 is 64. A length in between is not one. */
+const COMMIT_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 async function commitOf(cwd: string, ref: string): Promise<string | null> {
   const r = await gitProbe(cwd, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);

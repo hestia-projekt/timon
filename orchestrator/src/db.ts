@@ -3759,13 +3759,14 @@ const groupNotifiedCountStmt = db.prepare(
  * tasks in full or grouped pipeline land via their chained `merge` task and remain
  * free to go DONE without a direct sha.
  */
-/** Extract a git sha (40 hex) from free text. Fallback when the merger writes the
- *  sha in its done_comment ("merged on main (sha <40hex>)") instead of passing
- *  --merged-sha — the most common case, which left the task BLOCKED even though the
- *  branch was actually integrated. */
+/** Extract a complete git sha (40 or 64 hex) from free text. Fallback when the
+ *  merger writes the sha in its done_comment ("merged on main (sha <hex>)")
+ *  instead of passing --merged-sha — the most common case, which left the task
+ *  BLOCKED even though the branch was actually integrated. The same lengths as
+ *  the squash proof (`code-gate.ts`): SHA-1 or SHA-256, nothing in between. */
 function extractGitSha(text: string | null | undefined): string | null {
   if (!text) return null;
-  const m = /\b[0-9a-f]{40}\b/i.exec(text);
+  const m = /\b(?:[0-9a-f]{64}|[0-9a-f]{40})\b/i.exec(text);
   return m ? m[0].toLowerCase() : null;
 }
 
@@ -3792,7 +3793,8 @@ function guardMergeDone(
     // say what is wrong: it goes looking for a merge already done.
     // Three agents exhausted themselves on this on one series (2026-08-20). So we name
     // the problem and give the command that solves it.
-    const short = /\b[0-9a-f]{7,39}\b/i.exec(text ?? '')?.[0];
+    // 7–39 is a short SHA-1. 41–63 is a short SHA-256. 40 and 64 are complete.
+    const short = /\b(?:[0-9a-f]{41,63}|[0-9a-f]{7,39})\b/i.exec(text ?? '')?.[0];
     const guard = prev?.type === 'code' ? 'code_self' : 'merge';
     return {
       status: 'BLOCKED',
@@ -3807,10 +3809,10 @@ function guardMergeDone(
         'was not merged (or the SHA was not recorded). ' +
         (short
           ? `Your comment contains ${short}, which looks like an ABBREVIATED SHA: `
-            + `the guard accepts only the full form (40 hex). Resolve it with `
+            + `the guard accepts only the full form (40 or 64 hex). Resolve it with `
             + `\`git rev-parse ${short}\` then close with `
-            + '`timon task done <id> --merged-sha <SHA-40-hex>`.'
-          : 'Close with `timon task done <id> --merged-sha <SHA>` (40 hex; see '
+            + '`timon task done <id> --merged-sha <full-sha>`.'
+          : 'Close with `timon task done <id> --merged-sha <SHA>` (40 or 64 hex; see '
             + '`git rev-parse HEAD`), or include that full sha in your comment.'),
     };
   }

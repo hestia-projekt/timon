@@ -154,12 +154,23 @@ function isAncestor(git: Git, ancestor: string, descendant: string): boolean | n
   return r.code === 0 ? true : r.code === 1 ? false : null;
 }
 
+/**
+ * Object id git prints for a commit or a tree. SHA-1 is 40 hex characters,
+ * SHA-256 is 64. A prefix, a length in between, or any other text is not one:
+ * the squash proof does not trust it.
+ */
+const GIT_OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+function gitObjectId(raw: string): string | null {
+  const id = raw.trim().toLowerCase();
+  return GIT_OBJECT_ID.test(id) ? id : null;
+}
+
 /** Tree of `rev`, or null when git cannot resolve it. */
 function resolveTree(git: Git, rev: string): string | null {
   const r = git(['rev-parse', '--verify', '--quiet', '--end-of-options', `${rev}^{tree}`]);
   if (r.code !== 0) return null;
-  const tree = r.stdout.trim().toLowerCase();
-  return /^[0-9a-f]{40}$/.test(tree) ? tree : null;
+  return gitObjectId(r.stdout);
 }
 
 /**
@@ -170,8 +181,7 @@ function resolveTree(git: Git, rev: string): string | null {
 function cleanMergeTree(git: Git, current: string, head: string): string | null {
   const merged = git(['merge-tree', '--write-tree', '--end-of-options', current, head]);
   if (merged.code !== 0) return null;
-  const produced = merged.stdout.split('\n')[0]?.trim().toLowerCase() ?? '';
-  return /^[0-9a-f]{40}$/.test(produced) ? produced : null;
+  return gitObjectId(merged.stdout.split('\n')[0] ?? '');
 }
 
 /**
@@ -186,7 +196,7 @@ function integratedTree(git: Git, parent: string, heads: readonly string[]): str
   let current = parent;
   for (let i = 0; i < ordered.length; i++) {
     const head = ordered[i]!;
-    if (!/^[0-9a-f]{40}$/.test(head)) return null;
+    if (!gitObjectId(head)) return null;
     const tree = cleanMergeTree(git, current, head);
     if (!tree) return null;
     if (i === ordered.length - 1) return tree;
@@ -199,8 +209,8 @@ function integratedTree(git: Git, parent: string, heads: readonly string[]): str
       '-m', 'timon merge guard',
     ]);
     if (made.code !== 0) return null;
-    const next = made.stdout.trim().toLowerCase();
-    if (!/^[0-9a-f]{40}$/.test(next)) return null;
+    const next = gitObjectId(made.stdout);
+    if (!next) return null;
     current = next;
   }
   return null;
@@ -227,16 +237,16 @@ function carriesSquash(git: Git, heads: readonly string[], commit: string): bool
   // which is sha itself: `^` then `{` is a peel, not the parent.
   const parentRev = git(['rev-parse', '--verify', '--quiet', '--end-of-options', `${commit}^`]);
   if (parentRev.code !== 0) return false;
-  const parent = parentRev.stdout.trim().toLowerCase();
-  if (!/^[0-9a-f]{40}$/.test(parent)) return false;
+  const parent = gitObjectId(parentRev.stdout);
+  if (!parent) return false;
   const parentTree = resolveTree(git, parent);
   const commitTree = resolveTree(git, commit);
   if (!parentTree || !commitTree || commitTree === parentTree) return false;
   for (const head of heads) {
     const base = git(['merge-base', '--end-of-options', head, parent]);
     if (base.code !== 0) return false;
-    const basePoint = base.stdout.trim().toLowerCase();
-    if (!/^[0-9a-f]{40}$/.test(basePoint)) return false;
+    const basePoint = gitObjectId(base.stdout);
+    if (!basePoint) return false;
     const headTree = resolveTree(git, head);
     const baseTree = resolveTree(git, basePoint);
     // A head with no diff against its merge-base with the parent proves nothing.
@@ -554,7 +564,9 @@ export function taskRepo(task: TaskRow): string | null {
 export function effectiveMergeSha(task: TaskRow, sha: string | null | undefined, comment: string | null | undefined): string | null {
   if (sha) return sha;
   if (task.merged_commit_sha) return task.merged_commit_sha;
-  return /\b[0-9a-f]{40}\b/i.exec(comment ?? task.done_comment ?? '')?.[0] ?? null;
+  // The same lengths as the squash proof. 64 is first so a SHA-256 id is not
+  // cut down to the 40 characters that begin it.
+  return /\b(?:[0-9a-f]{64}|[0-9a-f]{40})\b/i.exec(comment ?? task.done_comment ?? '')?.[0] ?? null;
 }
 
 /**
