@@ -17,6 +17,7 @@ import { createTaskWorktree, detachTaskWorktree, disposeTaskWorktree, WorktreeSe
 import { rejectIfDenied, requireAuth, viewerFromRequest } from '../../users/identity.js';
 import { isOwnMissionTask } from '../kanban/own-task.js';
 import { crossProjectRefusal, rejectCrossProject } from '../kanban/project-fence.js';
+import { recordAcceptedSquashHeads } from '../../code-gate.js';
 import { mergeCloseRefusal, pullRequestCloseRefusal } from '../kanban/routes.js';
 import { parseMergedShaBody, parseWorktreeCreateBody, parseWorktreeDetachBody } from '../kanban/task-write-bodies.js';
 import { apiError } from '../../api-error.js';
@@ -103,6 +104,8 @@ export function registerRoutes(app: Router): void {
     const refusal = mergeCloseRefusal(task, sha);
     if (refusal) { res.status(409).json(apiError('merge_not_proven', refusal, { detail: refusal })); return; }
     dbApi.setTaskMergedSha(task.id, sha);
+    task.merged_commit_sha = sha;
+    recordAcceptedSquashHeads(task, sha);
     res.json({ task: scope.getTask(task.id) });
   });
 }

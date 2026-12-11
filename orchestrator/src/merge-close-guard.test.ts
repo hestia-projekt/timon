@@ -246,6 +246,48 @@ test('a remote squash merge closes on the squash sha once that sha is in the bas
   assert.notEqual(dbApi.getTask(again.merge.id)!.status, 'DONE');
 });
 
+function storedSourceHeads(id: string): string[] | null {
+  const raw = (dbApi.getTask(id) as { merged_source_heads?: string | null } | undefined)?.merged_source_heads;
+  if (raw == null || raw === '') return null;
+  return JSON.parse(raw) as string[];
+}
+
+test('a squash close records the proven source head', async () => {
+  const { repo, squash, featureHead } = remoteSquash(true);
+  const { merge } = mergeChain(repo);
+  const r = await closeDone(merge.id, { merged_sha: squash });
+  assert.equal(r.status, 200, r.json.error);
+  assert.deepEqual(storedSourceHeads(merge.id), [featureHead]);
+});
+
+test('recording the sha records the proven source head before the task is done', async () => {
+  const { repo, squash, featureHead } = remoteSquash(true);
+  const { merge } = mergeChain(repo);
+  const r = await call('POST', `/api/tasks/${merge.id}/merged-sha`, { sha: squash });
+  assert.equal(r.status, 200, r.json.error);
+  assert.notEqual(dbApi.getTask(merge.id)!.status, 'DONE');
+  assert.deepEqual(storedSourceHeads(merge.id), [featureHead]);
+});
+
+test('git without merge-tree --write-tree refuses the squash close', async () => {
+  const gate = await import('./code-gate.js') as {
+    injectMergeTreeWriteTreeSupport?: (supported: boolean | null) => void;
+  };
+  assert.equal(typeof gate.injectMergeTreeWriteTreeSupport, 'function');
+  gate.injectMergeTreeWriteTreeSupport!(false);
+  try {
+    const { repo, squash } = remoteSquash(true);
+    const { merge } = mergeChain(repo);
+    const r = await closeDone(merge.id, { merged_sha: squash });
+    assert.equal(r.status, 409);
+    assert.equal(r.json.code, 'merge_not_proven');
+    assert.match(r.json.error ?? '', /squash proof needs git ≥ 2\.38/);
+    assert.notEqual(dbApi.getTask(merge.id)!.status, 'DONE');
+  } finally {
+    gate.injectMergeTreeWriteTreeSupport!(null);
+  }
+});
+
 test('a sha already in the base that is not the squash of the outside branch is still refused', async () => {
   const { repo, beforeSquash, featureHead } = remoteSquash(true);
   assert.equal(gitStatus(repo, 'merge-base', '--is-ancestor', featureHead, 'main'), 1);
@@ -430,6 +472,10 @@ test('one clean squash of every source branch closes on that commit', async () =
   assert.equal(r.status, 200, r.json.error);
   assert.equal(dbApi.getTask(merge.id)!.status, 'DONE');
   assert.equal(dbApi.getTask(merge.id)!.merged_commit_sha, squash);
+  assert.deepEqual(
+    (storedSourceHeads(merge.id) ?? []).slice().sort(),
+    [heads['group-a'], heads['group-b']].sort(),
+  );
   // One landing still proves one task, including when the squash carries several branches.
   const again = multiSourceMerge(repo);
   const reused = await closeDone(again.id, { merged_sha: squash });

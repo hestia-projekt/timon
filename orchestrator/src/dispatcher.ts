@@ -53,7 +53,7 @@ import {
 } from './interruption.js';
 import { MissionFenceBlockedError, MissionFenceRefusedError, profileLimits } from './resources.js';
 import { fenceMechanismName } from './fence-refusal.js';
-import { codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal, pullRequestCloseRefusal } from './code-gate.js';
+import { codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal, pullRequestCloseRefusal, recordAcceptedSquashHeads } from './code-gate.js';
 import { GIT_MISSING_MESSAGE, GIT_MISSING_REASON, GIT_TASK_TYPES, gitTaskRefusal } from './task-git.js';
 import {
   ensureIntegrationBranch, integrationBranchName, integrationBranchRefusal, isIntegrationMode, localBaseRef,
@@ -2410,8 +2410,9 @@ function autoCloseComment(task: { type?: string | null; agent_name: string }, mi
  * starts on a merge that did not happen or a review of nothing.
  */
 function autoCloseTask(task: TaskRow, missionId: string): 'DONE' | 'BLOCKED' {
+  const sha = effectiveMergeSha(task, null, null);
   const refusal = pullRequestCloseRefusal(task)
-    ?? mergeCloseRefusal(task, effectiveMergeSha(task, null, null)) ?? codeCloseRefusal(task);
+    ?? mergeCloseRefusal(task, sha) ?? codeCloseRefusal(task);
   if (refusal) {
     dbApi.updateTaskStatus(task.id, 'BLOCKED', {
       blockedReason: `The mission ended without closing its task, and the automatic close was refused. ${refusal}`,
@@ -2421,6 +2422,7 @@ function autoCloseTask(task: TaskRow, missionId: string): 'DONE' | 'BLOCKED' {
     });
     return 'BLOCKED';
   }
+  recordAcceptedSquashHeads(task, sha);
   dbApi.setTaskStatusOnly(task.id, 'DONE', autoCloseComment(task, missionId));
   return 'DONE';
 }

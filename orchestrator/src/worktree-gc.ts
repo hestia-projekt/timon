@@ -54,7 +54,7 @@ import { loadConfig } from './agent.js';
 import { dbApi, type TaskRow } from './db.js';
 import { settingBool, settingInt } from './settings.js';
 import { WORKTREES_ROOT, currentBranch, deleteBranchGuarded, removeWorktreeGuarded } from './worktree.js';
-import { chainMergedShas, disposeDoneTaskWorktree, taskHolders } from './worktree-service.js';
+import { chainMergedShas, chainSquashHeads, disposeDoneTaskWorktree, taskHolders } from './worktree-service.js';
 import { classifyOrphan, isWithinGrace } from './worktree-gc-guards.js';
 import { purgeShell, sweepShells } from './worktree-shell.js';
 import { removeBuildCaches } from './worktree-build-cache.js';
@@ -250,7 +250,7 @@ async function collectDetachedBranches(tasks: TaskRow[], graceMs: number, now: n
       if (!fresh || fresh.status !== 'DONE' || fresh.worktree_path || fresh.branch_name !== branch) return false;
       return !dbApi.listTasks().some((t) => t.branch_name === branch && (t.status !== 'DONE' || t.worktree_path));
     };
-    const result = await deleteBranchGuarded(repo, branch, holders, stillClaimed, true, chainMergedShas(task));
+    const result = await deleteBranchGuarded(repo, branch, holders, stillClaimed, true, chainMergedShas(task), chainSquashHeads(task));
     if (result.branch === 'kept') {
       // Typically not merged, or checked out elsewhere: the next pass reads it again.
       out.kept += 1;

@@ -28,7 +28,7 @@ import { execFileHost, getHost, linkDirectory } from './host/index.js';
 import { execTree } from './host/kill-tree.js';
 import { settingNum } from './settings.js';
 import { purgeShell, unlinkWorktreeLinks } from './worktree-shell.js';
-import { commitCarriesSquash } from './code-gate.js';
+import { commitCarriesSquash, mergeTreeWriteTreeSupported, warnSquashProofGitOnce } from './code-gate.js';
 import { diskGate, diskGateMessage, type DiskGate } from './disk-gate.js';
 import { invalidateGitReads } from './git-read-cache.js';
 
@@ -739,6 +739,10 @@ async function shaSitsInHolders(
 /** `null` when git could not run the proof: a timeout or a throw is not a landing. */
 function squashOf(repo: string, head: string, commit: string): boolean | null {
   try {
+    if (!mergeTreeWriteTreeSupported(repo)) {
+      warnSquashProofGitOnce();
+      return false;
+    }
     return commitCarriesSquash(repo, [head], commit);
   } catch {
     return null;
@@ -746,53 +750,15 @@ function squashOf(repo: string, head: string, commit: string): boolean | null {
 }
 
 /**
- * True when `head` changes nothing of its own: its tree is its first parent's.
- * That commit sits above the head a squash could have integrated, so it is not
- * that head. A squash on the base is not an ancestor of the feature history,
- * and the trees still match, which would otherwise pass. Null when git cannot
- * read either tree, including a timeout.
- */
-async function emptyOnItsParent(repo: string, head: string): Promise<boolean | null> {
-  const tree = await gitProbe(repo, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${head}^{tree}`]);
-  const parent = await gitProbe(repo, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${head}^^{tree}`]);
-  if (tree.timedOut || parent.timedOut || tree.code !== 0 || parent.code !== 0) return null;
-  const own = tree.stdout.trim().toLowerCase();
-  const above = parent.stdout.trim().toLowerCase();
-  if (!COMMIT_SHA.test(own) || !COMMIT_SHA.test(above)) return null;
-  return own === above;
-}
-
-/**
- * True when `ancestor` is an ancestor of `descendant`: `descendant` was made
- * after that commit, or is that commit. Null when git cannot say, including a
- * timeout. Sync on purpose, so it does not add an async merge-base the ancestry
- * cache is counted on.
- */
-function madeAfter(repo: string, ancestor: string, descendant: string): boolean | null {
-  try {
-    const r = getHost().exec('git', ['merge-base', '--is-ancestor', '--end-of-options', ancestor, descendant], {
-      cwd: repo,
-      timeout: 5_000,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
-    if (r.timedOut || /ETIMEDOUT|timed out/i.test(r.stderr)) return null;
-    if (r.code === 0) return true;
-    if (r.code === 1) return false;
-    return null;
-  } catch {
-    return null;
-  }
-}
-
-/**
  * Ancestry of `head` into `holders`, then the close guard's tree proof.
- * A squash has no ancestry. A merge sha of the task or its chain that already
- * sits in a holder proves the landing when that commit's tree is exactly
- * `head` and `head` is itself that integrated head. An empty commit on top of
- * a fast-forward has the same tree and would otherwise pass, and so does an
- * empty commit left on the feature history: its tree equals its parent's, so
- * it is not the head the squash integrated. An empty diff, a partial tree, a
- * hand resolution and any git error or timeout stay unproven.
+ * A squash has no ancestry. It is a landing only when `head` is exactly a
+ * source head the task or its chain recorded, and a merge sha of that chain
+ * already sits in a holder and its tree is that work. A later commit is kept
+ * even when its tree is the squashed one again: an empty commit, or a
+ * non-empty round trip that adds a file and then removes it. No recorded
+ * head means a close from before that record, and the worktree stays. An
+ * empty diff, a partial tree, a hand resolution and any git error or timeout
+ * stay unproven. Git older than 2.38 cannot run the proof.
  */
 async function landedRevision(
   repo: string,
@@ -800,16 +766,14 @@ async function landedRevision(
   holders: readonly string[],
   squashShas: readonly string[] | undefined,
   gc?: boolean,
+  sourceHeads?: readonly string[],
 ): Promise<'yes' | 'no' | 'unknown'> {
   const contained = await containedIn(repo, head, holders, gc);
   if (contained !== 'no') return contained;
+  const wanted = head.toLowerCase();
+  if (!(sourceHeads ?? []).some((sha) => sha.toLowerCase() === wanted)) return 'no';
   const candidates = rawShas([...(squashShas ?? []), ...holders]);
   if (candidates.length === 0) return 'no';
-  // The tree proof names `head` as the integrated head. An empty commit is a
-  // later commit with that head's tree, whether or not the squash is its ancestor.
-  const empty = await emptyOnItsParent(repo, head);
-  if (empty === null) return 'unknown';
-  if (empty) return 'no';
   let unknown = false;
   for (const raw of candidates) {
     const probe = await gitProbe(repo, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${raw}^{commit}`]);
@@ -819,10 +783,6 @@ async function landedRevision(
     const sits = await shaSitsInHolders(repo, commit, holders, gc);
     if (sits === 'unknown') { unknown = true; continue; }
     if (sits !== 'yes') continue;
-    // The same tree after the recorded commit is a later commit, not the squash.
-    const later = madeAfter(repo, commit, head);
-    if (later === null) { unknown = true; continue; }
-    if (later) continue;
     const proven = squashOf(repo, head, commit);
     if (proven === null) { unknown = true; continue; }
     if (proven) return 'yes';
@@ -835,6 +795,11 @@ type SquashCandidates = {
   /** `merged_commit_sha` of the task and of its chain. Absent: holders only. */
   squashShas?: readonly string[];
   /**
+   * Source heads a squash proof recorded on the task or its chain. The squash
+   * path reclaims only a commit that is exactly one of them. Absent: kept.
+   */
+  sourceHeads?: readonly string[];
+  /**
    * Local branch removed with the folder. When its tip exists and differs
    * from the worktree HEAD, both have to be proven before either goes.
    */
@@ -842,11 +807,12 @@ type SquashCandidates = {
 };
 
 /**
- * The worktree's real HEAD must be in a holder, or be the clean squash a
- * recorded merge sha already in a holder carries. A commit made since that
- * merge is work too. When `branch`'s tip exists and differs from HEAD, it
- * needs the same proof: a detached HEAD that sits in the base must not drop
- * a branch that still holds a commit.
+ * The worktree's real HEAD must be in a holder, or be exactly a recorded
+ * source head whose squash a recorded merge sha already in a holder carries.
+ * A commit made since that merge is work too, including one that restores the
+ * squashed tree. When `branch`'s tip exists and differs from HEAD, it needs
+ * the same proof: a detached HEAD that sits in the base must not drop a
+ * branch that still holds a commit.
  */
 async function worktreeDisposable(
   path: string,
@@ -876,7 +842,7 @@ async function worktreeHeadRefusal(
 ): Promise<RemovalRefusal | null> {
   const head = await commitOf(path, 'HEAD');
   if (!head) return { reason: 'git cannot read its HEAD', retry: true };
-  const headLanded = await landedRevision(repo, head, holders, landing?.squashShas, gc);
+  const headLanded = await landedRevision(repo, head, holders, landing?.squashShas, gc, landing?.sourceHeads);
   if (headLanded === 'unknown') return { reason: 'git cannot tell whether its HEAD is merged', retry: true };
   if (headLanded === 'no') return { reason: `its HEAD ${head.slice(0, 12)} is not merged into ${holders.join(', ')}`, retry: false };
   const branch = landing?.branch;
@@ -887,7 +853,7 @@ async function worktreeHeadRefusal(
   }
   const tip = tipProbe.stdout.trim().toLowerCase();
   if (tipProbe.code !== 0 || !COMMIT_SHA.test(tip) || tip === head.toLowerCase()) return null;
-  const tipLanded = await landedRevision(repo, tip, holders, landing?.squashShas, gc);
+  const tipLanded = await landedRevision(repo, tip, holders, landing?.squashShas, gc, landing?.sourceHeads);
   if (tipLanded === 'unknown') return { reason: 'git cannot tell whether its branch tip is merged', retry: true };
   if (tipLanded === 'no') {
     return { reason: `its branch tip ${tip.slice(0, 12)} is not merged into ${holders.join(', ')}`, retry: false };
@@ -905,9 +871,16 @@ export type GuardedRemoval = {
   /**
    * Merge commits recorded on the task and on its chain. A squash has no
    * ancestry: once one of these commits already sits in a holder, its tree
-   * can prove the worktree HEAD and the branch tip. Absent: holders only.
+   * can prove a worktree HEAD and a branch tip that are exactly a recorded
+   * source head. Absent: holders only.
    */
   squashShas?: readonly string[];
+  /**
+   * Source heads recorded when a squash proof accepted the close, on the task
+   * or its chain. The squash path reclaims only when both the worktree HEAD
+   * and the branch tip are exactly one of these. Absent: that path keeps both.
+   */
+  sourceHeads?: readonly string[];
   /** Local branch deleted after the folder, only while its tip is in a holder. Absent: kept. */
   branch?: string | null;
   /**
@@ -955,7 +928,7 @@ export async function removeWorktreeGuarded(r: GuardedRemoval): Promise<GuardedR
     const own = await commonDirOf(r.path);
     if (!own) return { ok: false, reason: 'it is not a git worktree', retry: false };
     if (own !== (await commonDirOf(r.sourceRepo))) return { ok: false, reason: `it is not a worktree of ${r.sourceRepo}`, retry: false };
-    const landing = { squashShas: r.squashShas, branch: r.branch };
+    const landing = { squashShas: r.squashShas, sourceHeads: r.sourceHeads, branch: r.branch };
     const refused = await worktreeDisposable(r.path, r.sourceRepo, r.holders, r.gc, landing);
     if (refused) return { ok: false, ...refused };
     const giveBack = r.claim ? r.claim() : () => undefined;
@@ -989,7 +962,7 @@ export async function removeWorktreeGuarded(r: GuardedRemoval): Promise<GuardedR
   }
 
   if (!r.branch) return { ok: true, folder, branch: 'untouched' };
-  const branch = await deleteBranchGuarded(r.sourceRepo, r.branch, r.holders, r.stillClaimed, r.gc, r.squashShas);
+  const branch = await deleteBranchGuarded(r.sourceRepo, r.branch, r.holders, r.stillClaimed, r.gc, r.squashShas, r.sourceHeads);
   return branch.branch === 'kept'
     ? { ok: true, folder, branch: 'kept', branchReason: branch.reason }
     : { ok: true, folder, branch: branch.branch };
@@ -1005,12 +978,13 @@ async function branchCheckedOut(repo: string, branch: string): Promise<boolean |
 /**
  * Deletes a local branch only while its tip is in one of `holders` and
  * `stillClaimed` (asked last) agrees. A squash has no ancestry: `squashShas`
- * are merge commits of the task or its chain, and a tip whose tree is the
- * clean squash of one that already sits in a holder is merged too. A git
- * error or a timeout is not that proof. The deletion names the tip that was
- * proven (`update-ref -d <ref> <tip>`): git refuses it if a commit moved the
- * branch since. `update-ref` does not refuse a branch checked out somewhere,
- * so that is read before and after; one checked out in between is put back.
+ * are merge commits of the task or its chain, and a tip is merged only when
+ * it is exactly a recorded source head and the tree of one of those commits,
+ * already in a holder, is that work. A git error or a timeout is not that
+ * proof. The deletion names the tip that was proven (`update-ref -d <ref>
+ * <tip>`): git refuses it if a commit moved the branch since. `update-ref`
+ * does not refuse a branch checked out somewhere, so that is read before and
+ * after; one checked out in between is put back.
  */
 export async function deleteBranchGuarded(
   repo: string,
@@ -1019,11 +993,12 @@ export async function deleteBranchGuarded(
   stillClaimed?: () => boolean,
   gc?: boolean,
   squashShas?: readonly string[],
+  sourceHeads?: readonly string[],
 ): Promise<{ branch: 'deleted' | 'absent' } | { branch: 'kept'; reason: string }> {
   const ref = `refs/heads/${branch}`;
   const tip = await commitOf(repo, ref);
   if (!tip) return { branch: 'absent' };
-  const landed = await landedRevision(repo, tip, holders, squashShas, gc);
+  const landed = await landedRevision(repo, tip, holders, squashShas, gc, sourceHeads);
   if (landed !== 'yes') {
     return { branch: 'kept', reason: landed === 'no' ? `its tip ${tip.slice(0, 12)} is not merged` : 'git cannot tell whether its tip is merged' };
   }

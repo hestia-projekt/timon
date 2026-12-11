@@ -75,10 +75,12 @@ test('a clean squash in a SHA-256 repository closes and its worktree is reclaime
   writeFileSync(join(info.path, 'feature.txt'), 'work\n');
   git(info.path, 'add', 'feature.txt');
   git(info.path, 'commit', '-q', '-m', 'work');
+  const featureHead = git(repo, 'rev-parse', info.branch);
   git(repo, 'merge', '-q', '--squash', info.branch);
   git(repo, 'commit', '-q', '-m', 'squash');
   const squash = git(repo, 'rev-parse', 'HEAD');
   assert.match(squash, /^[0-9a-f]{64}$/);
+  assert.match(featureHead, /^[0-9a-f]{64}$/);
   // A squash does not make the branch an ancestor. Ancestry alone cannot see it.
   assert.throws(() => git(repo, 'merge-base', '--is-ancestor', info.branch, 'main'));
 
@@ -88,8 +90,8 @@ test('a clean squash in a SHA-256 repository closes and its worktree is reclaime
   assert.equal(refusal, null, refusal ?? undefined);
   // Recorded only after the guard has answered: a sha already stored on the
   // code task would be another landing, and the guard would refuse this one.
-  db.prepare(`UPDATE tasks SET status = 'DONE', merged_commit_sha = ?, updated_at = ? WHERE id = ?`)
-    .run(squash, LONG_AGO, id);
+  db.prepare(`UPDATE tasks SET status = 'DONE', merged_commit_sha = ?, merged_source_heads = ?, updated_at = ? WHERE id = ?`)
+    .run(squash, JSON.stringify([featureHead]), LONG_AGO, id);
   db.prepare(`UPDATE tasks SET status = 'DONE', updated_at = ? WHERE id = ?`).run(LONG_AGO, mergeId);
 
   await reconcileStaleWorktrees();
@@ -110,6 +112,7 @@ test('a squash that dropped part of the change is refused, and the worktree stay
   writeFileSync(join(info.path, 'drop.txt'), 'drop\n');
   git(info.path, 'add', '.');
   git(info.path, 'commit', '-q', '-m', 'work');
+  const featureHead = git(repo, 'rev-parse', info.branch);
   git(repo, 'merge', '-q', '--squash', info.branch);
   git(repo, 'rm', '-q', '-f', '--', 'drop.txt');
   git(repo, 'commit', '-q', '-m', 'partial squash');
@@ -118,8 +121,8 @@ test('a squash that dropped part of the change is refused, and the worktree stay
   dbApi.createTask(mergeId, 'merge feature', agent, { type: 'merge', deps: [id], baseBranch: 'main' });
   const refusal = mergeCloseRefusal(dbApi.getTask(mergeId)!, squash);
   assert.match(refusal ?? '', /does not prove a squash/);
-  db.prepare(`UPDATE tasks SET status = 'DONE', merged_commit_sha = ?, updated_at = ? WHERE id = ?`)
-    .run(squash, LONG_AGO, id);
+  db.prepare(`UPDATE tasks SET status = 'DONE', merged_commit_sha = ?, merged_source_heads = ?, updated_at = ? WHERE id = ?`)
+    .run(squash, JSON.stringify([featureHead]), LONG_AGO, id);
   db.prepare(`UPDATE tasks SET status = 'DONE', updated_at = ? WHERE id = ?`).run(LONG_AGO, mergeId);
 
   await reconcileStaleWorktrees();

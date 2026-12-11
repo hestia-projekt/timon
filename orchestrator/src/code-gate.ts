@@ -143,6 +143,44 @@ function gitIn(repoPath: string): Git {
   });
 }
 
+/** The close refusal and the garbage-collector log both use this sentence. */
+export const SQUASH_PROOF_GIT_MESSAGE = 'squash proof needs git ≥ 2.38';
+
+/** `undefined` runs the real probe. Tests inject false without an old git. */
+let forcedWriteTree: boolean | undefined;
+let probedWriteTree: boolean | undefined;
+let gcGitWarned = false;
+
+/** Test seam. `null` clears the injection and the one-shot collector log. */
+export function injectMergeTreeWriteTreeSupport(supported: boolean | null): void {
+  forcedWriteTree = supported === null ? undefined : supported;
+  gcGitWarned = false;
+}
+
+/**
+ * `git merge-tree --write-tree` exists since Git 2.38. The help text is the
+ * probe: there is no older fallback. The answer is cached for the process.
+ */
+export function mergeTreeWriteTreeSupported(repoPath?: string | null): boolean {
+  if (forcedWriteTree !== undefined) return forcedWriteTree;
+  if (probedWriteTree !== undefined) return probedWriteTree;
+  try {
+    const cwd = repoPath && existsSync(repoPath) ? repoPath : process.cwd();
+    const help = gitIn(cwd)(['merge-tree', '-h']);
+    probedWriteTree = help.stdout.includes('--write-tree');
+  } catch {
+    probedWriteTree = false;
+  }
+  return probedWriteTree;
+}
+
+/** The collector says it once per process, however many tasks it skips. */
+export function warnSquashProofGitOnce(): void {
+  if (gcGitWarned) return;
+  gcGitWarned = true;
+  console.warn(`[worktree-gc] ${SQUASH_PROOF_GIT_MESSAGE}`);
+}
+
 function resolveCommit(git: Git, ref: string): string | null {
   const r = git(['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]);
   return r.code === 0 ? r.stdout.trim() || null : null;
@@ -229,7 +267,8 @@ function integratedTree(git: Git, parent: string, heads: readonly string[]): str
  * that reindents Python or YAML can pass, and it keeps hunk context, so a
  * clean squash fails once the base edits a nearby line. An empty diff matches
  * every other empty diff and proves nothing. A conflict, a hand resolution,
- * or a git that cannot run the merge is not a proof either.
+ * or a git that cannot run the merge is not a proof either. `--write-tree`
+ * needs Git 2.38; an older git is not a proof.
  */
 function carriesSquash(git: Git, heads: readonly string[], commit: string): boolean {
   if (heads.length === 0) return false;
@@ -264,6 +303,7 @@ function carriesSquash(git: Git, heads: readonly string[], commit: string): bool
  */
 export function commitCarriesSquash(repoPath: string, heads: readonly string[], commit: string): boolean {
   if (!repoPath || !commit || heads.length === 0 || !existsSync(repoPath)) return false;
+  if (!mergeTreeWriteTreeSupported(repoPath)) return false;
   try {
     return carriesSquash(gitIn(repoPath), heads, commit);
   } catch {
@@ -279,6 +319,8 @@ export type MergeCloseVerdict = {
   undecided: string[];
   /** Source branches proven by a clean squash: their head is not an ancestor of the base. */
   squashed: string[];
+  /** Full commit ids of those heads, in branch order. Empty unless the tree proof accepted. */
+  sourceHeads: string[];
 };
 
 /**
@@ -307,12 +349,12 @@ export function evaluateMergeClose(input: {
   const { repoPath, baseBranch, sourceBranches, sha } = input;
   const undecided: string[] = [];
   if (!repoPath || !baseBranch || !existsSync(repoPath)) {
-    return { refusal: null, undecided: ['no repository or base branch to inspect'], squashed: [] };
+    return { refusal: null, undecided: ['no repository or base branch to inspect'], squashed: [], sourceHeads: [] };
   }
   try {
     const git = gitIn(repoPath);
     const base = resolveCommit(git, baseBranch);
-    if (!base) return { refusal: null, undecided: [`base ${baseBranch} not found`], squashed: [] };
+    if (!base) return { refusal: null, undecided: [`base ${baseBranch} not found`], squashed: [], sourceHeads: [] };
     const heads: { branch: string; head: string; contained: boolean }[] = [];
     for (const branch of sourceBranches) {
       const head = resolveCommit(git, `refs/heads/${branch}`);
@@ -328,7 +370,7 @@ export function evaluateMergeClose(input: {
         `says, check with \`git merge-base --is-ancestor ${branch} ${baseBranch}\`, then close again ` +
         `with the full sha of \`git rev-parse ${baseBranch}\`. If it cannot be merged, mark the task failed with the reason.`,
       undecided,
-      squashed: [],
+      squashed: [], sourceHeads: [],
     });
     // The sha is on the base, but it is not this squash. Saying the branches
     // were not merged would be false: a hand-resolved squash, a tree that
@@ -354,21 +396,35 @@ export function evaluateMergeClose(input: {
             `branches from your worktree and close with the full sha of \`git rev-parse ${baseBranch}\`, or close with the ` +
             `full sha of the squash commit itself once it is in ${baseBranch} and passes that check.`,
         undecided,
-        squashed: [],
+        squashed: [], sourceHeads: [],
+      };
+    };
+    // Git before 2.38 has no `merge-tree --write-tree`. The close says so;
+    // it does not pretend the branches were never merged.
+    const squashNeedsGit = (pending: readonly { branch: string; head: string }[]): MergeCloseVerdict => {
+      const listed = pending.map((h) => `${h.branch} (head ${h.head.slice(0, 12)})`).join(', ');
+      const noun = pending.length === 1 ? `Branch ${listed} is` : `Branches ${listed} are`;
+      return {
+        refusal:
+          `Merge guard: ${SQUASH_PROOF_GIT_MESSAGE}. ${noun} not contained in ${baseBranch} ` +
+          `at commit ${sha}, and that commit cannot be checked on this Git. Install Git 2.38 or newer, then close again. ` +
+          `That does not mean ${pending.length === 1 ? 'the branch was' : 'the branches were'} never merged.`,
+        undecided,
+        squashed: [], sourceHeads: [],
       };
     };
     // No sha yet: a branch outside the base cannot be a proven squash.
     if (!sha) {
       const missing = heads.find((h) => !h.contained);
       if (missing) return outside(missing.branch, missing.head);
-      return { refusal: null, undecided, squashed: [] };
+      return { refusal: null, undecided, squashed: [], sourceHeads: [] };
     }
     const commit = resolveCommit(git, sha);
     if (!commit) {
       return {
         refusal: `Merge guard: commit ${sha} does not exist in this repository. Close with the full sha of \`git rev-parse ${baseBranch}\`.`,
         undecided,
-        squashed: [],
+        squashed: [], sourceHeads: [],
       };
     }
     // The sha has to be proven on the base before any landing check. A squash
@@ -379,20 +435,25 @@ export function evaluateMergeClose(input: {
       return {
         refusal: `Merge guard: commit ${sha} is not in ${baseBranch}. Close with the full sha of \`git rev-parse ${baseBranch}\` once your merge is there.`,
         undecided,
-        squashed: [],
+        squashed: [], sourceHeads: [],
       };
     }
     if (inBase === null) undecided.push(`ancestry of ${sha} unknown`);
     const squashed: string[] = [];
+    const sourceHeads: string[] = [];
     // Every branch still outside the base has to land in this one commit.
     // Comparing the tree to each branch alone refuses a clean squash of the
     // set, and accepting a tree that matches only one of them would close
-    // without the others.
+    // without the others. The ids are what the collector later requires.
     const pending = heads.filter((h) => !h.contained);
     if (pending.length > 0) {
       if (inBase !== true) return outside(pending[0]!.branch, pending[0]!.head);
+      if (!mergeTreeWriteTreeSupported(repoPath)) return squashNeedsGit(pending);
       if (!carriesSquash(git, pending.map((h) => h.head), commit)) return squashUnproven(pending);
+      const proven = pending.map((h) => h.head.trim().toLowerCase());
+      if (proven.some((head) => !GIT_OBJECT_ID.test(head))) return squashUnproven(pending);
       squashed.push(...pending.map((h) => h.branch));
+      sourceHeads.push(...proven);
     }
     for (const { branch, head, contained } of heads) {
       if (!contained) continue;
@@ -403,14 +464,14 @@ export function evaluateMergeClose(input: {
             `Merge guard: commit ${sha} does not contain branch ${branch} (head ${head.slice(0, 12)}): ` +
             `it is not the merge of this task. Close with the full sha of \`git rev-parse ${baseBranch}\`.`,
           undecided,
-          squashed: [],
+          squashed: [], sourceHeads: [],
         };
       }
       if (carries === null) undecided.push(`ancestry of ${branch} against ${sha} unknown`);
     }
-    return { refusal: null, undecided, squashed };
+    return { refusal: null, undecided, squashed, sourceHeads };
   } catch (err) {
-    return { refusal: null, undecided: [`git failed: ${(err as Error).message}`], squashed: [] };
+    return { refusal: null, undecided: [`git failed: ${(err as Error).message}`], squashed: [], sourceHeads: [] };
   }
 }
 
@@ -586,10 +647,13 @@ export function effectiveMergeSha(task: TaskRow, sha: string | null | undefined,
  * The task that opens a job's pull request (`landing = 'pr'`) merges nothing of
  * its own: it closes with the tip of the integration branch it published, the
  * very sha the job's last merge may carry. Ancestry is checked all the same.
+ *
+ * `sourceHeads` is empty unless the tree proof accepted the squash: that is
+ * what the close stores, and what the collector later requires.
  */
-export function mergeCloseRefusal(task: TaskRow, sha: string | null): string | null {
-  if (task.type !== 'merge') return null;
-  if (task.landing === 'local') return localLandingCloseRefusal(task, sha);
+export function mergeCloseDecision(task: TaskRow, sha: string | null): { refusal: string | null; sourceHeads: string[] } {
+  if (task.type !== 'merge') return { refusal: null, sourceHeads: [] };
+  if (task.landing === 'local') return { refusal: localLandingCloseRefusal(task, sha), sourceHeads: [] };
   const sources = mergeSourceBranches(task);
   const verdict = evaluateMergeClose({
     repoPath: taskRepo(task),
@@ -605,12 +669,15 @@ export function mergeCloseRefusal(task: TaskRow, sha: string | null): string | n
   if (sha && owner && !allSourcesProven && task.landing !== 'pr') {
     // Another user's task is not named: its id and title are theirs.
     const which = owner.sameOwner ? `task ${owner.id} ("${owner.title}")` : 'another task';
-    return `Merge guard: commit ${sha} is already the merge of ${which}, ` +
-      `so it does not prove this one. Merge this task's branch, then close with the full sha of the ` +
-      `resulting base. If the branch was already in the base before this task, close with the full sha ` +
-      `of the branch head (\`git rev-parse <branch>\`), once \`git merge-base --is-ancestor <branch> <base>\` succeeds. ` +
-      `If this task integrates several branches that were all in the base already, close with the full sha ` +
-      `of the base (\`git rev-parse <base>\`) once each of them passes that check.`;
+    return {
+      refusal: `Merge guard: commit ${sha} is already the merge of ${which}, ` +
+        `so it does not prove this one. Merge this task's branch, then close with the full sha of the ` +
+        `resulting base. If the branch was already in the base before this task, close with the full sha ` +
+        `of the branch head (\`git rev-parse <branch>\`), once \`git merge-base --is-ancestor <branch> <base>\` succeeds. ` +
+        `If this task integrates several branches that were all in the base already, close with the full sha ` +
+        `of the base (\`git rev-parse <base>\`) once each of them passes that check.`,
+      sourceHeads: [],
+    };
   }
   if (owner) console.warn(`[merge-guard] task ${task.id}: sha ${sha} shared with task ${owner.id}, accepted as every source branch is in the base`);
   if (!verdict.refusal && verdict.squashed.length > 0) {
@@ -622,7 +689,41 @@ export function mergeCloseRefusal(task: TaskRow, sha: string | null): string | n
   if (verdict.undecided.length > 0) {
     console.warn(`[merge-guard] task ${task.id}: merge not fully verified (${verdict.undecided.join('; ')})`);
   }
-  return verdict.refusal;
+  return { refusal: verdict.refusal, sourceHeads: verdict.refusal ? [] : verdict.sourceHeads };
+}
+
+/** Whether a `merge` task may go DONE with `sha`. See {@link mergeCloseDecision}. */
+export function mergeCloseRefusal(task: TaskRow, sha: string | null): string | null {
+  return mergeCloseDecision(task, sha).refusal;
+}
+
+const SOURCE_HEAD = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+
+/** Full commit ids stored in `tasks.merged_source_heads`. Anything else is ignored. */
+export function parseMergedSourceHeads(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return []; }
+  if (!Array.isArray(parsed)) return [];
+  const out: string[] = [];
+  for (const item of parsed) {
+    if (typeof item !== 'string') continue;
+    const sha = item.trim().toLowerCase();
+    if (!SOURCE_HEAD.test(sha) || out.includes(sha)) continue;
+    out.push(sha);
+  }
+  return out;
+}
+
+/**
+ * Writes the source heads when the squash proof just accepted `sha`.
+ * Ancestry, a refusal, and a close that proved nothing leave the column alone:
+ * the collector keeps those worktrees.
+ */
+export function recordAcceptedSquashHeads(task: TaskRow, sha: string | null): void {
+  const decision = mergeCloseDecision(task, sha);
+  if (decision.refusal || decision.sourceHeads.length === 0) return;
+  dbApi.setTaskMergedSourceHeads(task.id, JSON.stringify(decision.sourceHeads));
 }
 
 /**

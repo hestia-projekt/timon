@@ -916,6 +916,9 @@ if (!taskCols.includes('worktree_path')) db.exec(`ALTER TABLE tasks ADD COLUMN w
 if (!taskCols.includes('branch_name')) db.exec(`ALTER TABLE tasks ADD COLUMN branch_name TEXT`);
 if (!taskCols.includes('base_branch')) db.exec(`ALTER TABLE tasks ADD COLUMN base_branch TEXT`);
 if (!taskCols.includes('merged_commit_sha')) db.exec(`ALTER TABLE tasks ADD COLUMN merged_commit_sha TEXT`);
+// Full commit ids of the source heads a squash proof accepted, as a JSON array.
+// NULL on every earlier close: the garbage collector then keeps the worktree.
+if (!taskCols.includes('merged_source_heads')) db.exec(`ALTER TABLE tasks ADD COLUMN merged_source_heads TEXT`);
 // of the final merged commit for later audit (the branch itself will be cleaned after
 // merge — the trail stays in events
 // + the sha). Per-task LLM/permission overrides. When
@@ -2652,6 +2655,8 @@ export type TaskRow = {
   branch_name: string | null;
   base_branch: string | null;
   merged_commit_sha: string | null;
+  /** JSON array of full source-head ids a squash proof accepted. NULL when none were recorded. */
+  merged_source_heads?: string | null;
   backend_override: string | null;
   model_override: string | null;
   fallback_backend_override: string | null;
@@ -3485,6 +3490,9 @@ const tasksOnWorktreeStmt = db.prepare('SELECT * FROM tasks WHERE worktree_path 
 const detachWorktreeOwnersStmt = db.prepare('UPDATE tasks SET worktree_path = NULL WHERE worktree_path = ?');
 const setTaskMergedShaStmt = db.prepare(
   `UPDATE tasks SET merged_commit_sha = ?, updated_at = ? WHERE id = ?`,
+);
+const setTaskMergedSourceHeadsStmt = db.prepare(
+  `UPDATE tasks SET merged_source_heads = ?, updated_at = ? WHERE id = ?`,
 );
 // Appended, never prepended: the first line of a review's comment is its verdict.
 const appendTaskDoneCommentStmt = db.prepare(
@@ -6295,6 +6303,10 @@ export const dbApi = {
    *  close guard must demand the one from the repair (see merge-integrity). */
   setTaskMergedSha(id: string, sha: string | null): void {
     setTaskMergedShaStmt.run(sha, Date.now(), id);
+  },
+  /** `null` clears the heads a squash proof recorded. The collector then keeps the worktree. */
+  setTaskMergedSourceHeads(id: string, heads: string | null): void {
+    setTaskMergedSourceHeadsStmt.run(heads, Date.now(), id);
   },
   /** Adds a note to a closed task's report without a status transition, so
    *  nothing that follows a close (return, chain) runs again. */

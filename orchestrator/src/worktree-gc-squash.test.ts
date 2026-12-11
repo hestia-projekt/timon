@@ -1,8 +1,9 @@
 /**
  * A squash merge has no ancestry, so the garbage collector used to keep the
- * worktree forever. It now reuses the close guard's tree proof: a merge commit
- * recorded on the task or its chain, already in the base or the remote target,
- * whose tree is exactly that work. Anything less stays.
+ * worktree forever. It now reuses the close guard's tree proof, and only at a
+ * source head that proof recorded: a merge commit on the task or its chain,
+ * already in the base or the remote target, whose tree is exactly that commit.
+ * A later commit, or a close that recorded no head, stays.
  */
 import './test-home.js';
 import assert from 'node:assert/strict';
@@ -59,6 +60,8 @@ type SquashOpts = {
   partial?: boolean;
   /** Record the squash sha on the task. False leaves it empty. */
   sha?: boolean;
+  /** Record the proven source head. Defaults to the same choice as `sha`. */
+  heads?: boolean;
   status?: string;
   base?: string;
   integrationMode?: string | null;
@@ -84,8 +87,13 @@ async function squashed(opts: SquashOpts = {}): Promise<{ id: string; branch: st
   if (opts.partial) git(repo, 'rm', '-q', '-f', '--', `f-${id}-1`);
   git(repo, 'commit', '-q', '-m', 'squash');
   const squash = git(repo, 'rev-parse', 'HEAD');
+  const head = git(repo, 'rev-parse', info.branch);
+  const recordSha = opts.sha !== false;
   db.prepare(`UPDATE tasks SET status = ?, merged_commit_sha = ?, updated_at = ? WHERE id = ?`)
-    .run(opts.status ?? 'DONE', opts.sha === false ? null : squash, LONG_AGO, id);
+    .run(opts.status ?? 'DONE', recordSha ? squash : null, LONG_AGO, id);
+  if (opts.heads ?? recordSha) {
+    db.prepare('UPDATE tasks SET merged_source_heads = ? WHERE id = ?').run(JSON.stringify([head]), id);
+  }
   return { id, branch: info.branch, path: info.path, squash };
 }
 
@@ -103,12 +111,12 @@ function assertReclaimed(t: { id: string; branch: string; path: string }): void 
   assert.equal(dbApi.getTask(t.id)?.branch_name, null);
 }
 
-/** A DONE merge of `task` that records `sha`. The code task itself has none. */
-function chainSha(taskId: string, sha: string): void {
+/** A DONE merge of `task` that records `sha` and, when given, the proven source head. */
+function chainSha(taskId: string, sha: string, head?: string): void {
   const merge = randomUUID();
   dbApi.createTask(merge, 'merge', agent, { type: 'merge', deps: [taskId], baseBranch: 'main' });
-  db.prepare(`UPDATE tasks SET status = 'DONE', merged_commit_sha = ?, updated_at = ? WHERE id = ?`)
-    .run(sha, LONG_AGO, merge);
+  db.prepare(`UPDATE tasks SET status = 'DONE', merged_commit_sha = ?, merged_source_heads = ?, updated_at = ? WHERE id = ?`)
+    .run(sha, head ? JSON.stringify([head]) : null, LONG_AGO, merge);
 }
 
 test('a clean squash recorded on the task is reclaimed', async () => {
@@ -184,14 +192,14 @@ test('a detached HEAD whose branch still holds a commit keeps the worktree and t
 
 test('a squash recorded on the chain, not on the task, is reclaimed', async () => {
   const t = await squashed({ sha: false });
-  chainSha(t.id, t.squash);
+  chainSha(t.id, t.squash, git(repo, 'rev-parse', t.branch));
   await reconcileStaleWorktrees();
   assertReclaimed(t);
 });
 
 test('a detached branch is deleted when only the chain recorded the squash', async () => {
   const t = await squashed({ sha: false });
-  chainSha(t.id, t.squash);
+  chainSha(t.id, t.squash, git(repo, 'rev-parse', t.branch));
   git(repo, 'worktree', 'remove', '--force', t.path);
   dbApi.detachTaskWorktree(t.id);
   db.prepare('UPDATE tasks SET updated_at = ? WHERE id = ?').run(LONG_AGO, t.id);
@@ -210,6 +218,82 @@ test("a squash that sits only on the remote target is reclaimed", async () => {
   await reconcileStaleWorktrees();
   assertReclaimed(t);
   assert.ok(branchExists('feat/squash-remote'), 'the integration branch itself stays');
+});
+
+/** Columns of `tasks`, so a build from before the source-head column still runs. */
+function taskColumns(): string[] {
+  return (db.prepare('PRAGMA table_info(tasks)').all() as { name: string }[]).map((c) => c.name);
+}
+
+test('a non-empty round trip after the squash keeps the worktree and the branch', async () => {
+  const t = await squashed();
+  const integrated = git(repo, 'rev-parse', t.branch);
+  if (taskColumns().includes('merged_source_heads')) {
+    db.prepare('UPDATE tasks SET merged_source_heads = ? WHERE id = ?').run(JSON.stringify([integrated]), t.id);
+  }
+  writeFileSync(join(t.path, `round-${t.id}`), 'added');
+  git(t.path, 'add', '.');
+  git(t.path, 'commit', '-q', '-m', 'add after the squash');
+  git(t.path, 'rm', '-q', `round-${t.id}`);
+  git(t.path, 'commit', '-q', '-m', 'remove after the squash');
+  const tip = git(repo, 'rev-parse', t.branch);
+  assert.notEqual(tip, integrated);
+  assert.equal(git(repo, 'rev-parse', `${tip}^{tree}`), git(repo, 'rev-parse', `${integrated}^{tree}`));
+  // Two real commits: the tip's tree is not its parent's, so the empty-commit rule does not apply.
+  assert.notEqual(git(repo, 'rev-parse', `${tip}^{tree}`), git(repo, 'rev-parse', `${tip}^^{tree}`));
+  await reconcileStaleWorktrees();
+  assertKept(t);
+});
+
+test('a squash whose tip is the recorded source head is reclaimed', async () => {
+  const t = await squashed();
+  assert.ok(taskColumns().includes('merged_source_heads'), 'the task stores the proven source head');
+  const head = git(repo, 'rev-parse', t.branch);
+  assert.equal(git(t.path, 'rev-parse', 'HEAD'), head);
+  db.prepare('UPDATE tasks SET merged_source_heads = ? WHERE id = ?').run(JSON.stringify([head]), t.id);
+  await reconcileStaleWorktrees();
+  assertReclaimed(t);
+});
+
+test('a squash with no recorded source head keeps the worktree and the branch', async () => {
+  const t = await squashed();
+  if (taskColumns().includes('merged_source_heads')) {
+    db.prepare('UPDATE tasks SET merged_source_heads = NULL WHERE id = ?').run(t.id);
+  }
+  await reconcileStaleWorktrees();
+  assertKept(t);
+});
+
+test('git without merge-tree --write-tree keeps the worktree and logs the requirement once', async () => {
+  const gate = await import('./code-gate.js') as {
+    injectMergeTreeWriteTreeSupport?: (supported: boolean | null) => void;
+  };
+  assert.equal(typeof gate.injectMergeTreeWriteTreeSupport, 'function');
+  const a = await squashed();
+  const b = await squashed();
+  assert.ok(taskColumns().includes('merged_source_heads'));
+  for (const t of [a, b]) {
+    db.prepare('UPDATE tasks SET merged_source_heads = ? WHERE id = ?')
+      .run(JSON.stringify([git(repo, 'rev-parse', t.branch)]), t.id);
+  }
+  const warnings: string[] = [];
+  const orig = console.warn;
+  console.warn = (...args: unknown[]) => {
+    warnings.push(args.map(String).join(' '));
+    orig(...args);
+  };
+  gate.injectMergeTreeWriteTreeSupport!(false);
+  try {
+    await reconcileStaleWorktrees();
+    await reconcileStaleWorktrees();
+    assertKept(a);
+    assertKept(b);
+    const hits = warnings.filter((line) => line.includes('squash proof needs git ≥ 2.38'));
+    assert.equal(hits.length, 1);
+  } finally {
+    console.warn = orig;
+    gate.injectMergeTreeWriteTreeSupport!(null);
+  }
 });
 
 test('an abbreviated sha in neither the base nor the remote target keeps the worktree and the branch', async () => {

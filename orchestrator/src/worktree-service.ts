@@ -6,6 +6,7 @@
  */
 import { existsSync } from 'node:fs';
 import { loadConfig } from './agent.js';
+import { parseMergedSourceHeads } from './code-gate.js';
 import { dbApi, type TaskRow } from './db.js';
 import { liveTaskHolder } from './task-launch-guard.js';
 import { taskWorkspaceRefusal } from './task-workspace.js';
@@ -91,6 +92,30 @@ export function chainMergedShas(task: TaskRow): string[] {
   }
 }
 
+/**
+ * Source heads a squash proof recorded on the task or its chain. The collector
+ * reclaims a squash only when the worktree HEAD and the branch tip are exactly
+ * one of these. A close from before that record, or a lookup that throws, yields
+ * none: the worktree and the branch stay.
+ */
+export function chainSquashHeads(task: TaskRow): string[] {
+  try {
+    const chain = dbApi.listVerificationChain(task.verification_root_id ?? task.id);
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const row of chain) {
+      for (const sha of parseMergedSourceHeads(row.merged_source_heads)) {
+        if (seen.has(sha)) continue;
+        seen.add(sha);
+        out.push(sha);
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 // Dispatch must not hand a worktree to a new mission while Git is removing it.
 const detachingWorktrees = new Set<string>();
 
@@ -123,6 +148,7 @@ export async function disposeDoneTaskWorktree(
     sourceRepo: repo,
     holders: opts.holders ?? taskHolders(task),
     squashShas: chainMergedShas(task),
+    sourceHeads: chainSquashHeads(task),
     branch,
     gc: opts.gc,
     claim: () => {
