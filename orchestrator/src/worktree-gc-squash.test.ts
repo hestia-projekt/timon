@@ -126,6 +126,33 @@ test('a commit added after the squash keeps the worktree and the branch', async 
   assertKept(t);
 });
 
+test('an empty commit on the feature history after the squash keeps the worktree and the branch', async () => {
+  const t = await squashed();
+  git(t.path, 'commit', '-q', '--allow-empty', '-m', 'empty after the squash');
+  const tip = git(repo, 'rev-parse', t.branch);
+  assert.notEqual(tip, t.squash);
+  assert.equal(git(repo, 'rev-parse', `${tip}^{tree}`), git(repo, 'rev-parse', `${tip}^^{tree}`));
+  // The squash lives on the base. It is not an ancestor of this tip.
+  assert.equal(containsSha(t.squash, tip), false);
+  await reconcileStaleWorktrees();
+  assertKept(t);
+  assert.equal(git(repo, 'rev-parse', t.branch), tip, 'the empty commit stays on the branch');
+});
+
+test('an empty commit on the branch keeps it when HEAD is still the squashed work', async () => {
+  const t = await squashed();
+  git(t.path, 'commit', '-q', '--allow-empty', '-m', 'empty after the squash');
+  const tip = git(repo, 'rev-parse', t.branch);
+  git(t.path, 'checkout', '-q', '--detach', 'HEAD^');
+  const head = git(t.path, 'rev-parse', 'HEAD');
+  assert.notEqual(head, tip);
+  assert.equal(git(repo, 'rev-parse', `${tip}^{tree}`), git(repo, 'rev-parse', `${head}^{tree}`));
+  assert.equal(containsSha(t.squash, tip), false);
+  await reconcileStaleWorktrees();
+  assertKept(t);
+  assert.equal(git(repo, 'rev-parse', t.branch), tip, 'the empty commit stays on the branch');
+});
+
 test('a squash that dropped part of the change is kept', async () => {
   const t = await squashed({ files: 2, partial: true });
   await reconcileStaleWorktrees();

@@ -746,6 +746,23 @@ function squashOf(repo: string, head: string, commit: string): boolean | null {
 }
 
 /**
+ * True when `head` changes nothing of its own: its tree is its first parent's.
+ * That commit sits above the head a squash could have integrated, so it is not
+ * that head. A squash on the base is not an ancestor of the feature history,
+ * and the trees still match, which would otherwise pass. Null when git cannot
+ * read either tree, including a timeout.
+ */
+async function emptyOnItsParent(repo: string, head: string): Promise<boolean | null> {
+  const tree = await gitProbe(repo, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${head}^{tree}`]);
+  const parent = await gitProbe(repo, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${head}^^{tree}`]);
+  if (tree.timedOut || parent.timedOut || tree.code !== 0 || parent.code !== 0) return null;
+  const own = tree.stdout.trim().toLowerCase();
+  const above = parent.stdout.trim().toLowerCase();
+  if (!COMMIT_SHA.test(own) || !COMMIT_SHA.test(above)) return null;
+  return own === above;
+}
+
+/**
  * True when `ancestor` is an ancestor of `descendant`: `descendant` was made
  * after that commit, or is that commit. Null when git cannot say, including a
  * timeout. Sync on purpose, so it does not add an async merge-base the ancestry
@@ -771,9 +788,11 @@ function madeAfter(repo: string, ancestor: string, descendant: string): boolean 
  * Ancestry of `head` into `holders`, then the close guard's tree proof.
  * A squash has no ancestry. A merge sha of the task or its chain that already
  * sits in a holder proves the landing when that commit's tree is exactly
- * `head` and `head` was not made after that commit. An empty commit on top of
- * a fast-forward has the same tree and would otherwise pass. An empty diff, a
- * partial tree, a hand resolution and any git error or timeout stay unproven.
+ * `head` and `head` is itself that integrated head. An empty commit on top of
+ * a fast-forward has the same tree and would otherwise pass, and so does an
+ * empty commit left on the feature history: its tree equals its parent's, so
+ * it is not the head the squash integrated. An empty diff, a partial tree, a
+ * hand resolution and any git error or timeout stay unproven.
  */
 async function landedRevision(
   repo: string,
@@ -786,6 +805,11 @@ async function landedRevision(
   if (contained !== 'no') return contained;
   const candidates = rawShas([...(squashShas ?? []), ...holders]);
   if (candidates.length === 0) return 'no';
+  // The tree proof names `head` as the integrated head. An empty commit is a
+  // later commit with that head's tree, whether or not the squash is its ancestor.
+  const empty = await emptyOnItsParent(repo, head);
+  if (empty === null) return 'unknown';
+  if (empty) return 'no';
   let unknown = false;
   for (const raw of candidates) {
     const probe = await gitProbe(repo, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${raw}^{commit}`]);
