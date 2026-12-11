@@ -138,7 +138,7 @@ test('merged-sha: the writer records it, the sha message stays', async () => {
   const id = seed();
   const bad = await call('POST', `/api/tasks/${id}/merged-sha`, 'writer', { sha: 'HEAD~1' });
   assert.equal(bad.status, 400);
-  assert.match(((await bad.json()) as { error: string }).error, /sha \(7-40 hex chars\) required/);
+  assert.match(((await bad.json()) as { error: string }).error, /sha \(7-40 hex characters, or 64\) required/);
   assert.equal((await call('POST', `/api/tasks/${id}/merged-sha`, 'writer', { sha: 'abcdef1234567' })).status, 200);
   assert.equal(dbApi.getTask(id)?.merged_commit_sha, 'abcdef1234567');
 });

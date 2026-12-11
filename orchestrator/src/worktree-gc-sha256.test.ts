@@ -2,7 +2,8 @@
  * A repository created with `git init --object-format=sha256` names every
  * commit and tree with 64 hex characters. A clean squash of that repository
  * is a landing the close guard accepts, and the worktree collector reclaims.
- * A tree that is not the clean integration stays refused.
+ * Any other length is not an object id: the comment fallback still requires
+ * 40 or 64, and a tree that is not the clean integration stays refused.
  */
 import './test-home.js';
 import assert from 'node:assert/strict';
@@ -12,15 +13,16 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { evaluateMergeClose, mergeCloseRefusal } from './code-gate.js';
-import { db, dbApi } from './db.js';
+import { evaluateMergeClose, effectiveMergeSha, mergeCloseRefusal } from './code-gate.js';
+import { db, dbApi, type TaskRow } from './db.js';
 import { agentConfig, agentDir } from './paths.js';
 import { createWorktree } from './worktree.js';
 import { reconcileStaleWorktrees } from './worktree-gc.js';
 
 const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
 
-/** Git 2.29 and later. Absent: the repository cases say why they were not run. */
+/** Git 2.29 and later. Absent: the length checks below still run, and the
+ *  repository cases say why they were not run. */
 function sha256Available(): boolean {
   const probe = mkdtempSync(join(tmpdir(), 'timon-sha256-probe-'));
   try {
@@ -162,4 +164,37 @@ test('one squash of two branches is accepted only when every branch is in the tr
     repoPath: repo, baseBranch: 'main', sourceBranches: ['group-a', 'group-b'], sha: partial,
   });
   assert.match(refused.refusal ?? '', /does not prove a squash of those branches/);
+});
+
+test('a complete sha in a comment is 40 or 64 hex, and nothing in between', () => {
+  const bare = { merged_commit_sha: null, done_comment: null } as TaskRow;
+  const hex = (n: number, ch: string) => ch.repeat(n);
+  assert.equal(effectiveMergeSha(bare, null, `landed ${hex(40, 'a')}`), hex(40, 'a'));
+  assert.equal(effectiveMergeSha(bare, null, `landed ${hex(64, 'b')}`), hex(64, 'b'));
+  for (const n of [7, 39, 41, 63, 65]) {
+    assert.equal(effectiveMergeSha(bare, null, `landed ${hex(n, 'c')}`), null, `${n} hex is not a complete sha`);
+  }
+  // The first 40 of a 64-character id are not a separate sha.
+  assert.equal(effectiveMergeSha(bare, null, hex(64, 'd')), hex(64, 'd'));
+
+  const repo = join(process.env.TIMON_HOME!, `sha-len-${randomUUID()}`);
+  mkdirSync(repo, { recursive: true });
+  const agent = agentFor(repo);
+  const close = (comment: string) => {
+    const id = randomUUID();
+    dbApi.createTask(id, 'merge', agent, { type: 'merge', baseBranch: 'main' });
+    dbApi.updateTaskStatus(id, 'DONE', { doneComment: comment });
+    return dbApi.getTask(id)!;
+  };
+  const full = close(`merged on main (${hex(64, 'e')})`);
+  assert.equal(full.status, 'DONE');
+  assert.equal(full.merged_commit_sha, hex(64, 'e'));
+  const classic = close(`merged on main (${hex(40, 'a')})`);
+  assert.equal(classic.status, 'DONE');
+  assert.equal(classic.merged_commit_sha, hex(40, 'a'));
+  const truncated = close(`merged on main (${hex(63, 'f')})`);
+  assert.equal(truncated.status, 'BLOCKED');
+  assert.equal(truncated.merged_commit_sha, null);
+  assert.match(truncated.blocked_reason ?? '', /ABBREVIATED SHA/);
+  assert.match(truncated.blocked_reason ?? '', /40 or 64 hex/);
 });

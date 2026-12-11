@@ -257,7 +257,7 @@ The sha is **mandatory** in \`code-self\`: without it the task goes back to
 \`BLOCKED\` (guard against a branch never integrated). A conflict you cannot
 solve cleanly → \`timon task block\` with the reason, never a forced merge.
 
-**The sha must be COMPLETE (40 hex characters).** The short form git shows
+**The sha must be COMPLETE (40 or 64 hex characters).** The short form git shows
 everywhere (\`fe2dd84\`) is refused: seven characters prove nothing. Get the
 long one with \`git rev-parse HEAD\` (or \`git rev-parse <short-sha>\`).
 
@@ -555,7 +555,7 @@ You have YOUR worktree (branch \`timon/merge/<TASK_ID>\`). You integrate
    it stands on the base. If the move refuses, the base has moved:
    \`git merge --no-edit -m "merge: bring <base> into the task branch" <base>\`
    in your worktree, resolve, try again. Never force.
-4. Get the COMPLETE sha (40 hex):
+4. Get the COMPLETE sha (40 or 64 hex):
    \`\`\`bash
    MERGED_SHA=$(git -C <main-repository> rev-parse <base>)
    test "$MERGED_SHA" = "$(git rev-parse HEAD)"   # the base really moved

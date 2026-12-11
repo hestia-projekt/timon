@@ -279,7 +279,7 @@
     "attachment_invalid": "Invalid attachment.",
     "attachment_not_found": "Attachment not found.",
     "attachment_write_failed": "The file could not be stored. Please try again.",
-    "sha_invalid": "The commit id must have 7 to 40 hexadecimal characters.",
+    "sha_invalid": "The commit id must be 7 to 40 hexadecimal characters, or 64.",
     "task_not_mergeable": "Only a code or merge task can be marked merged.",
     "task_delete_failed": "The task could not be deleted. Please try again.",
     "series_invalid": "Name a series by its id, the id of the mission piloting it, or \"current\".",

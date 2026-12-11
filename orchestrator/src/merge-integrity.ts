@@ -133,7 +133,7 @@ function repairBrief(deleted: string[], mergeSha: string, attempt: number): stri
     `   \`git checkout ${mergeSha}^1 -- <file>\` (\`^1\` is the base before).`,
     `2. Check that your own contribution is still there — the point is not to undo`,
     `   your merge, but to make it additive.`,
-    `3. Build/tests, then merge again and close with the FULL sha (40 hex).`,
+    `3. Build/tests, then merge again and close with the FULL sha (40 or 64 hex).`,
     ``,
     `Use neither \`git reset --hard\` nor a blanket \`git checkout --ours\`: this`,
     `time you would erase work in the other direction.`,
