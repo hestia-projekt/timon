@@ -20,11 +20,16 @@
  * Nothing goes that is not already merged, and every removal goes through
  * `removeWorktreeGuarded` (`worktree.ts`): the worktree's real HEAD, never the
  * sha a merge recorded, must be in the merge sha, the base or the repository's
- * HEAD; `git status --porcelain` must be empty; the tasks are read again and
- * the folder detached from them in one transaction, only while all of them
- * are DONE; git is never asked to `--force`. A lingering worktree costs a few
- * MB; deleted work does not come back. Anything kept is reported, whatever
- * its age or the status of its task.
+ * HEAD. A squash has no ancestry. It counts only when a merge commit recorded
+ * on the task or its chain already sits in one of those holders (the base or
+ * the remote target among them) and that commit's tree is exactly the HEAD,
+ * and the branch tip when the tip differs. An empty diff, a partial tree, a
+ * hand-made resolution, a git error and a timeout do not count. `git status
+ * --porcelain` must be empty; the tasks are read again and the folder detached
+ * from them in one transaction, only while all of them are DONE; git is never
+ * asked to `--force`. A lingering worktree costs a few MB; deleted work does
+ * not come back. Anything kept is reported, whatever its age or the status of
+ * its task.
  *
  * Chains on an integration branch (`feat/<topic>`) are released the same way
  * once their whole chain is DONE and recorded a merge sha: their task branches
@@ -49,7 +54,7 @@ import { loadConfig } from './agent.js';
 import { dbApi, type TaskRow } from './db.js';
 import { settingBool, settingInt } from './settings.js';
 import { WORKTREES_ROOT, currentBranch, deleteBranchGuarded, removeWorktreeGuarded } from './worktree.js';
-import { disposeDoneTaskWorktree, taskHolders } from './worktree-service.js';
+import { chainMergedShas, disposeDoneTaskWorktree, taskHolders } from './worktree-service.js';
 import { classifyOrphan, isWithinGrace } from './worktree-gc-guards.js';
 import { purgeShell, sweepShells } from './worktree-shell.js';
 import { removeBuildCaches } from './worktree-build-cache.js';
@@ -245,7 +250,7 @@ async function collectDetachedBranches(tasks: TaskRow[], graceMs: number, now: n
       if (!fresh || fresh.status !== 'DONE' || fresh.worktree_path || fresh.branch_name !== branch) return false;
       return !dbApi.listTasks().some((t) => t.branch_name === branch && (t.status !== 'DONE' || t.worktree_path));
     };
-    const result = await deleteBranchGuarded(repo, branch, holders, stillClaimed, true);
+    const result = await deleteBranchGuarded(repo, branch, holders, stillClaimed, true, chainMergedShas(task));
     if (result.branch === 'kept') {
       // Typically not merged, or checked out elsewhere: the next pass reads it again.
       out.kept += 1;
