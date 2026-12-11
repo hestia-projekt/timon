@@ -52,7 +52,7 @@
     "attachment_invalid": "잘못된 첨부 파일입니다.",
     "attachment_not_found": "첨부 파일을 찾을 수 없습니다.",
     "attachment_write_failed": "파일을 저장할 수 없습니다. 다시 시도하세요.",
-    "sha_invalid": "커밋 ID는 7~40자의 16진수여야 합니다.",
+    "sha_invalid": "커밋 ID는 7~40자의 16진수이거나 64자여야 합니다.",
     "task_not_mergeable": "병합됨으로 표시할 수 있는 것은 code 또는 merge 작업뿐입니다.",
     "task_delete_failed": "작업을 삭제할 수 없습니다. 다시 시도하세요.",
     "steer_self": "미션은 자신의 턴을 방향 전환할 수 없습니다. 대신 지시에 따라 행동하세요.",

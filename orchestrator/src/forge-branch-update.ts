@@ -25,7 +25,7 @@ import {
 } from './host/forge.js';
 import type { ProjectIntegration } from './project-integration.js';
 
-const COMMIT_SHA = /^[0-9a-f]{40,64}$/;
+const COMMIT_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 const refuse = (status: number, code: ForgeProposalRefusalCode, reason: string): ForgeProposalRefusal =>
   ({ ok: false, status, code, reason });

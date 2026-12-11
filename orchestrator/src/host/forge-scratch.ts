@@ -96,7 +96,7 @@ export const MIN_GIT_VERSION: readonly [number, number] = [2, 38];
 export const SCRATCH_SIZE_LIMIT = 512 * 1024 * 1024;
 const NETWORK_TIMEOUT_MS = 5 * 60_000;
 const LOCAL_TIMEOUT_MS = 60_000;
-const COMMIT_SHA = /^[0-9a-f]{40,64}$/;
+const COMMIT_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const FILE_MODE = /^(?:100644|100755|120000|160000|040000)$/;
 
 /** SSH settings the daemon may have been given: they choose a key, never a command a mission wrote. */
@@ -130,7 +130,7 @@ export function parseMergeTree(stdout: string, clean: boolean): MergeTreeResult 
   for (; i < fields.length; i++) {
     const field = fields[i]!;
     if (field === '') { i++; break; }
-    const m = /^(\d{6}) ([0-9a-f]{40,64}) ([123])\t(.+)$/s.exec(field);
+    const m = /^(\d{6}) ((?:[0-9a-f]{40}|[0-9a-f]{64})) ([123])\t(.+)$/s.exec(field);
     if (!m) return null;
     entries.push({ mode: m[1]!, oid: m[2]!, stage: Number(m[3]) as 1 | 2 | 3, path: m[4]! });
   }
@@ -371,7 +371,7 @@ function scratchAt(dir: string, options: ScratchOptions): ScratchRepo {
       const r = await run(['ls-tree', '-z', '--full-tree', tree, '--', path]);
       if (r.code !== 0) return null;
       for (const field of r.stdout.split('\0')) {
-        const m = /^(\d{6}) blob ([0-9a-f]{40,64})\t(.+)$/s.exec(field);
+        const m = /^(\d{6}) blob ((?:[0-9a-f]{40}|[0-9a-f]{64}))\t(.+)$/s.exec(field);
         if (m && m[3] === path) return { oid: m[2]!, mode: m[1]! };
       }
       return null;

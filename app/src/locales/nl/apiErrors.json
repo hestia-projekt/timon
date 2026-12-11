@@ -52,7 +52,7 @@
     "attachment_invalid": "Ongeldige bijlage.",
     "attachment_not_found": "Bijlage niet gevonden.",
     "attachment_write_failed": "Het bestand kon niet worden opgeslagen. Probeer het opnieuw.",
-    "sha_invalid": "De commit-id moet 7 tot 40 hexadecimale tekens hebben.",
+    "sha_invalid": "De commit-id moet 7 tot 40 hexadecimale tekens hebben, of 64.",
     "task_not_mergeable": "Alleen een code- of mergetaak kan als gemerged worden gemarkeerd.",
     "task_delete_failed": "De taak kon niet worden verwijderd. Probeer het opnieuw.",
     "steer_self": "Een missie kan haar eigen beurt niet bijsturen: voer de instructie gewoon uit.",

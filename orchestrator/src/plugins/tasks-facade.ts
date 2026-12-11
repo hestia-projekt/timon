@@ -59,6 +59,7 @@ import {
   canonicalizePermissionMode, RESTRICTED, taskOverrideRefusal,
 } from '../users/privileged-overrides.js';
 import { scopedDb } from '../users/scoped-db.js';
+import { MERGED_SHA_RE } from '../code-gate.js';
 import { closeTask, codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal, mergedShaRefusal, pullRequestCloseRefusal } from '../plugins-bundled/kanban/routes.js';
 import {
   backendRefusal, isPlausibleGitRef, pipelineRefusal, planGroupRefusal, projectRefusal,
@@ -115,7 +116,6 @@ export type ScopedTasks = {
 };
 
 const TASK_ID = /^[A-Za-z0-9_-]{1,255}$/;
-const MERGED_SHA = /^[0-9a-f]{7,40}$/i;
 const ALL_STATUSES = ['PENDING', 'IN_PROGRESS', 'DONE', 'BLOCKED'] as const;
 const MAX_TEXT = 100_000;
 const MAX_LIST = 1_000;
@@ -532,8 +532,8 @@ export function tasksFor(scope: TaskCallerScope): ScopedTasks {
         throw new PluginTaskError('invalid', 'a comment is required to mark a task as done');
       }
       if (input.summary !== undefined && !text(input.summary)) throw new PluginTaskError('invalid', '`summary` must be a string');
-      if (input.mergedSha !== undefined && (!text(input.mergedSha) || !MERGED_SHA.test(input.mergedSha))) {
-        throw new PluginTaskError('invalid', 'mergedSha must be 7-40 hex chars');
+      if (input.mergedSha !== undefined && (!text(input.mergedSha) || !MERGED_SHA_RE.test(input.mergedSha))) {
+        throw new PluginTaskError('invalid', 'mergedSha must be 7-40 hex characters, or 64');
       }
       const shaRefusal = input.mergedSha ? mergedShaRefusal(task, input.mergedSha) : null;
       if (shaRefusal) throw new PluginTaskError('invalid', shaRefusal);

@@ -47,7 +47,7 @@ export function deletionText(row: Pick<IntegrationRow, 'branch' | 'target' | 'pr
     + `Only while it still ends on ${row.head_sha!.slice(0, 12)}, the commit that landed: a branch pushed to since is kept.`;
 }
 
-const SHA = /^[0-9a-f]{40,64}$/;
+const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 async function landed(row: IntegrationRow, sha: string): Promise<'yes' | 'no' | 'unknown'> {
   try {
