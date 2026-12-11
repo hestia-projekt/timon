@@ -182,6 +182,308 @@ test('a real merge is accepted with its sha', async () => {
   assert.equal(after.merged_commit_sha, merged);
 });
 
+function gitStatus(cwd: string, ...args: string[]): number {
+  try {
+    execFileSync('git', args, { cwd, stdio: 'pipe' });
+    return 0;
+  } catch (err) {
+    const status = (err as { status?: number }).status;
+    return typeof status === 'number' ? status : 1;
+  }
+}
+
+/**
+ * The feature is squashed on another clone and pushed back, the way a forge
+ * squash-merges a pull request. `main` has moved since the branch point, on a
+ * different file, so the squash commit's tree is not the feature head's tree.
+ * `land` fast-forwards local `main` onto that squash; without it the commit is
+ * only on `origin/main`.
+ */
+function remoteSquash(land: boolean): { repo: string; squash: string; beforeSquash: string; featureHead: string } {
+  const { repo } = makeRepo();
+  git(repo, 'checkout', '-q', 'feature');
+  commitFile(repo, 'feature-2.txt', `more ${randomUUID()}`);
+  const featureHead = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'checkout', '-q', 'main');
+  const beforeSquash = commitFile(repo, 'main-moved.txt', `moved ${randomUUID()}`);
+  const bare = join(process.env.TIMON_HOME!, `bare-${randomUUID()}`);
+  const forge = join(process.env.TIMON_HOME!, `forge-${randomUUID()}`);
+  git(process.env.TIMON_HOME!, 'init', '-q', '--bare', '-b', 'main', bare);
+  git(repo, 'remote', 'add', 'origin', bare);
+  git(repo, 'push', '-q', 'origin', 'main', 'feature');
+  git(process.env.TIMON_HOME!, 'clone', '-q', bare, forge);
+  git(forge, 'config', 'user.email', 't@example.invalid');
+  git(forge, 'config', 'user.name', 'T');
+  git(forge, 'fetch', '-q', 'origin', 'feature:feature');
+  git(forge, 'merge', '-q', '--squash', 'feature');
+  git(forge, 'commit', '-q', '-m', 'Squashed feature (#1)');
+  const squash = git(forge, 'rev-parse', 'HEAD');
+  git(forge, 'push', '-q', 'origin', 'main');
+  git(repo, 'fetch', '-q', 'origin');
+  if (land) git(repo, 'merge', '-q', '--ff-only', 'origin/main');
+  return { repo, squash, beforeSquash, featureHead };
+}
+
+test('a remote squash merge closes on the squash sha once that sha is in the base', async () => {
+  const { repo, squash, featureHead } = remoteSquash(true);
+  // The topology a squash leaves behind: the source head is not an ancestor,
+  // and matching trees would miss it too, because the base moved.
+  assert.equal(gitStatus(repo, 'merge-base', '--is-ancestor', featureHead, 'main'), 1);
+  assert.equal(gitStatus(repo, 'merge-base', '--is-ancestor', squash, 'main'), 0);
+  assert.notEqual(git(repo, 'rev-parse', `${featureHead}^{tree}`), git(repo, 'rev-parse', `${squash}^{tree}`));
+  const { merge } = mergeChain(repo);
+  const r = await closeDone(merge.id, { merged_sha: squash });
+  assert.equal(r.status, 200, r.json.error);
+  const after = dbApi.getTask(merge.id)!;
+  assert.equal(after.status, 'DONE');
+  assert.equal(after.merged_commit_sha, squash);
+  // One landing still proves one task: the same squash sha cannot close the next one.
+  const again = mergeChain(repo);
+  const reused = await closeDone(again.merge.id, { merged_sha: squash });
+  assert.equal(reused.status, 409);
+  assert.equal(reused.json.code, 'merge_not_proven');
+  assert.match(reused.json.error ?? '', new RegExp(`already the merge of task ${merge.id}`));
+  assert.notEqual(dbApi.getTask(again.merge.id)!.status, 'DONE');
+});
+
+test('a sha already in the base that is not the squash of the outside branch is still refused', async () => {
+  const { repo, beforeSquash, featureHead } = remoteSquash(true);
+  assert.equal(gitStatus(repo, 'merge-base', '--is-ancestor', featureHead, 'main'), 1);
+  assert.equal(gitStatus(repo, 'merge-base', '--is-ancestor', beforeSquash, 'main'), 0);
+  const { merge } = mergeChain(repo);
+  const r = await closeDone(merge.id, { merged_sha: beforeSquash });
+  assert.equal(r.status, 409);
+  assert.equal(r.json.code, 'merge_not_proven');
+  assert.match(r.json.error ?? '', /branch feature .* is not contained in main/);
+  assert.match(r.json.error ?? '', /does not prove a squash/);
+  assert.doesNotMatch(r.json.error ?? '', /was not merged/);
+  assert.notEqual(dbApi.getTask(merge.id)!.status, 'DONE');
+});
+
+function commitContent(cwd: string, file: string, content: string, message: string): string {
+  writeFileSync(join(cwd, file), content);
+  git(cwd, 'add', file);
+  git(cwd, 'commit', '-q', '-m', message);
+  return git(cwd, 'rev-parse', 'HEAD');
+}
+
+/** A repository with git identity set, and no commits yet. Content that must
+ *  not be shared across tests carries its own token: identical bytes committed
+ *  in the same second would be one sha, and one sha proves one task only. */
+function initRepo(): string {
+  const repo = join(process.env.TIMON_HOME!, `repo-${randomUUID()}`);
+  mkdirSync(repo, { recursive: true });
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'config', 'user.email', 't@example.invalid');
+  git(repo, 'config', 'user.name', 'T');
+  return repo;
+}
+
+function patchIdOf(cwd: string, from: string, to: string): string {
+  const diff = execFileSync('git', ['diff', '--no-renames', '--end-of-options', from, to], { cwd, encoding: 'utf8' });
+  const id = execFileSync('git', ['patch-id', '--stable'], { cwd, encoding: 'utf8', input: diff });
+  return id.slice(0, 40);
+}
+
+test('a commit in the base that differs only by whitespace is not a squash of the branch', async () => {
+  const repo = initRepo();
+  const token = randomUUID();
+  const base = commitContent(repo, 'app.py', `def f():\n    return 1  # ${token}\n`, `base ${token}`);
+  git(repo, 'checkout', '-q', '-b', 'feature');
+  const featureHead = commitContent(repo, 'app.py', `def f():\n    return 2  # ${token}\n`, 'feature indent');
+  git(repo, 'checkout', '-q', 'main');
+  const bad = commitContent(repo, 'app.py', `def f():\n        return 2  # ${token}\n`, 'other indent');
+  // patch-id --stable drops the indentation, which is the change in Python.
+  assert.equal(patchIdOf(repo, base, featureHead), patchIdOf(repo, base, bad));
+  assert.notEqual(git(repo, 'rev-parse', `${featureHead}^{tree}`), git(repo, 'rev-parse', `${bad}^{tree}`));
+  assert.equal(gitStatus(repo, 'merge-base', '--is-ancestor', featureHead, 'main'), 1);
+  const { merge } = mergeChain(repo);
+  const r = await closeDone(merge.id, { merged_sha: bad });
+  assert.equal(r.status, 409, r.json.error);
+  assert.equal(r.json.code, 'merge_not_proven');
+  assert.match(r.json.error ?? '', /does not prove a squash/);
+  assert.doesNotMatch(r.json.error ?? '', /was not merged/);
+  assert.notEqual(dbApi.getTask(merge.id)!.status, 'DONE');
+});
+
+test('a clean squash closes when the base edited a nearby non-overlapping line', async () => {
+  const repo = initRepo();
+  const token = randomUUID();
+  const lines = Array.from({ length: 12 }, (_, i) => `line${i + 1}-${token}`).join('\n') + '\n';
+  commitContent(repo, 'file.txt', lines, `base ${token}`);
+  git(repo, 'checkout', '-q', '-b', 'feature');
+  const featureHead = commitContent(repo, 'file.txt', lines.replace(`line5-${token}\n`, `line5-feature-${token}\n`), 'edit line 5');
+  git(repo, 'checkout', '-q', 'main');
+  commitContent(repo, 'file.txt', lines.replace(`line8-${token}\n`, `line8-main-${token}\n`), 'edit line 8');
+  git(repo, 'merge', '-q', '--squash', 'feature');
+  git(repo, 'commit', '-q', '-m', 'Squashed feature');
+  const squash = git(repo, 'rev-parse', 'HEAD');
+  assert.equal(gitStatus(repo, 'merge-base', '--is-ancestor', featureHead, 'main'), 1);
+  assert.equal(gitStatus(repo, 'merge-base', '--is-ancestor', squash, 'main'), 0);
+  assert.notEqual(git(repo, 'rev-parse', `${featureHead}^{tree}`), git(repo, 'rev-parse', `${squash}^{tree}`));
+  // The hunk context changed, so the two patch-ids are not the proof.
+  assert.notEqual(patchIdOf(repo, featureHead + '^', featureHead), patchIdOf(repo, squash + '^', squash));
+  const { merge } = mergeChain(repo);
+  const r = await closeDone(merge.id, { merged_sha: squash });
+  assert.equal(r.status, 200, r.json.error);
+  assert.equal(dbApi.getTask(merge.id)!.status, 'DONE');
+  assert.equal(dbApi.getTask(merge.id)!.merged_commit_sha, squash);
+});
+
+test('a hand-resolved squash is refused without claiming the branch was not merged', async () => {
+  const repo = initRepo();
+  const token = randomUUID();
+  commitContent(repo, 'file.txt', `value = 1 ${token}\n`, `base ${token}`);
+  git(repo, 'checkout', '-q', '-b', 'feature');
+  const featureHead = commitContent(repo, 'file.txt', `value = 2 ${token}\n`, 'feature value');
+  git(repo, 'checkout', '-q', 'main');
+  commitContent(repo, 'file.txt', `value = 3 ${token}\n`, 'main value');
+  const resolved = commitContent(repo, 'file.txt', `value = 2 ${token}\nvalue = 3 ${token}\n`, 'resolved by hand');
+  assert.equal(gitStatus(repo, 'merge-base', '--is-ancestor', featureHead, 'main'), 1);
+  assert.equal(gitStatus(repo, 'merge-base', '--is-ancestor', resolved, 'main'), 0);
+  const { merge } = mergeChain(repo);
+  const r = await closeDone(merge.id, { merged_sha: resolved });
+  assert.equal(r.status, 409, r.json.error);
+  assert.equal(r.json.code, 'merge_not_proven');
+  assert.match(r.json.error ?? '', /does not prove a squash/);
+  assert.doesNotMatch(r.json.error ?? '', /was not merged/);
+  assert.notEqual(dbApi.getTask(merge.id)!.status, 'DONE');
+});
+
+test('an empty commit on the base does not prove a branch that changed nothing', async () => {
+  const repo = initRepo();
+  commitContent(repo, 'a.txt', `one ${randomUUID()}\n`, 'base');
+  git(repo, 'checkout', '-q', '-b', 'feature');
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'empty feature');
+  const featureHead = git(repo, 'rev-parse', 'HEAD');
+  git(repo, 'checkout', '-q', 'main');
+  commitContent(repo, 'b.txt', `moved ${randomUUID()}\n`, 'main moved');
+  git(repo, 'commit', '-q', '--allow-empty', '-m', 'empty squash');
+  const empty = git(repo, 'rev-parse', 'HEAD');
+  assert.equal(git(repo, 'rev-parse', `${featureHead}^{tree}`), git(repo, 'rev-parse', `${featureHead}^^{tree}`));
+  assert.equal(git(repo, 'rev-parse', `${empty}^{tree}`), git(repo, 'rev-parse', `${empty}^^{tree}`));
+  assert.equal(gitStatus(repo, 'merge-base', '--is-ancestor', featureHead, 'main'), 1);
+  const { merge } = mergeChain(repo);
+  const r = await closeDone(merge.id, { merged_sha: empty });
+  assert.equal(r.status, 409, r.json.error);
+  assert.equal(r.json.code, 'merge_not_proven');
+  assert.notEqual(dbApi.getTask(merge.id)!.status, 'DONE');
+});
+
+/**
+ * Two source branches outside `main`, and one squash of both onto a `main`
+ * that has moved on another file. `alter` runs while that squash is staged,
+ * before the commit, so a test can drop a source or add a foreign file.
+ */
+function multiSourceSquash(alter?: (repo: string) => void): {
+  repo: string;
+  squash: string;
+  heads: Record<'group-a' | 'group-b', string>;
+} {
+  const repo = initRepo();
+  const token = randomUUID();
+  commitContent(repo, 'base.txt', `base ${token}\n`, `base ${token}`);
+  const heads = {} as Record<'group-a' | 'group-b', string>;
+  for (const branch of ['group-a', 'group-b'] as const) {
+    git(repo, 'checkout', '-q', '-b', branch);
+    heads[branch] = commitContent(repo, `${branch}.txt`, `${branch} ${token}\n`, branch);
+    git(repo, 'checkout', '-q', 'main');
+  }
+  commitContent(repo, 'main-moved.txt', `moved ${token}\n`, `moved ${token}`);
+  git(repo, 'checkout', '-q', '-b', 'integrate');
+  git(repo, 'merge', '-q', '--no-ff', '-m', 'merge group-a', 'group-a');
+  git(repo, 'merge', '-q', '--no-ff', '-m', 'merge group-b', 'group-b');
+  git(repo, 'checkout', '-q', 'main');
+  git(repo, 'merge', '-q', '--squash', 'integrate');
+  alter?.(repo);
+  git(repo, 'commit', '-q', '-m', 'Squashed group-a and group-b');
+  return { repo, squash: git(repo, 'rev-parse', 'HEAD'), heads };
+}
+
+/** A merge task whose sources are `group-a` and `group-b` in `repo`. */
+function multiSourceMerge(repo: string): TaskRow {
+  const codeIds: string[] = [];
+  for (const branch of ['group-a', 'group-b'] as const) {
+    const id = randomUUID();
+    dbApi.createTask(id, `${branch} work`, 'witness', { type: 'code', baseBranch: 'main', pipeline: 'code-group' });
+    dbApi.setTaskWorktree(id, repo, branch, 'main');
+    codeIds.push(id);
+  }
+  const mergeId = randomUUID();
+  dbApi.createTask(mergeId, 'merge the group', 'witness', { type: 'merge', deps: codeIds, baseBranch: 'main' });
+  dbApi.setTaskWorktree(mergeId, repo, `timon/merge/${mergeId}`, 'main');
+  return dbApi.getTask(mergeId)!;
+}
+
+test('one clean squash of every source branch closes on that commit', async () => {
+  const { repo, squash, heads } = multiSourceSquash();
+  assert.equal(gitStatus(repo, 'merge-base', '--is-ancestor', heads['group-a'], 'main'), 1);
+  assert.equal(gitStatus(repo, 'merge-base', '--is-ancestor', heads['group-b'], 'main'), 1);
+  assert.equal(gitStatus(repo, 'merge-base', '--is-ancestor', squash, 'main'), 0);
+  const squashTree = git(repo, 'rev-parse', `${squash}^{tree}`);
+  const parent = git(repo, 'rev-parse', `${squash}^`);
+  // Each branch merged alone is a different tree from the combined squash.
+  assert.notEqual(git(repo, 'merge-tree', '--write-tree', '--end-of-options', parent, heads['group-a']), squashTree);
+  assert.notEqual(git(repo, 'merge-tree', '--write-tree', '--end-of-options', parent, heads['group-b']), squashTree);
+  const merge = multiSourceMerge(repo);
+  const r = await closeDone(merge.id, { merged_sha: squash });
+  assert.equal(r.status, 200, r.json.error);
+  assert.equal(dbApi.getTask(merge.id)!.status, 'DONE');
+  assert.equal(dbApi.getTask(merge.id)!.merged_commit_sha, squash);
+  // One landing still proves one task, including when the squash carries several branches.
+  const again = multiSourceMerge(repo);
+  const reused = await closeDone(again.id, { merged_sha: squash });
+  assert.equal(reused.status, 409);
+  assert.equal(reused.json.code, 'merge_not_proven');
+  assert.match(reused.json.error ?? '', new RegExp(`already the merge of task ${merge.id}`));
+  assert.notEqual(dbApi.getTask(again.id)!.status, 'DONE');
+});
+
+test('a squash tree that misses a source or adds a foreign change is refused', async () => {
+  const missing = multiSourceSquash((repo) => {
+    // The squash just staged this new file, so removal has to be forced.
+    git(repo, 'rm', '-q', '-f', '--', 'group-b.txt');
+  });
+  const missingMerge = multiSourceMerge(missing.repo);
+  const missingClose = await closeDone(missingMerge.id, { merged_sha: missing.squash });
+  assert.equal(missingClose.status, 409, missingClose.json.error);
+  assert.equal(missingClose.json.code, 'merge_not_proven');
+  assert.match(missingClose.json.error ?? '', /does not prove a squash of those branches/);
+  assert.match(missingClose.json.error ?? '', /clean integration of all of them onto the commit's parent/);
+  assert.match(missingClose.json.error ?? '', /group-a/);
+  assert.match(missingClose.json.error ?? '', /group-b/);
+  assert.doesNotMatch(missingClose.json.error ?? '', /was not merged/);
+  assert.doesNotMatch(missingClose.json.error ?? '', /were not merged/);
+  assert.notEqual(dbApi.getTask(missingMerge.id)!.status, 'DONE');
+
+  const foreign = multiSourceSquash((repo) => {
+    writeFileSync(join(repo, 'foreign.txt'), `foreign ${randomUUID()}\n`);
+    git(repo, 'add', '--', 'foreign.txt');
+  });
+  const foreignMerge = multiSourceMerge(foreign.repo);
+  const foreignClose = await closeDone(foreignMerge.id, { merged_sha: foreign.squash });
+  assert.equal(foreignClose.status, 409, foreignClose.json.error);
+  assert.equal(foreignClose.json.code, 'merge_not_proven');
+  assert.match(foreignClose.json.error ?? '', /does not prove a squash of those branches/);
+  assert.match(foreignClose.json.error ?? '', /clean integration of all of them onto the commit's parent/);
+  assert.doesNotMatch(foreignClose.json.error ?? '', /was not merged/);
+  assert.doesNotMatch(foreignClose.json.error ?? '', /were not merged/);
+  assert.notEqual(dbApi.getTask(foreignMerge.id)!.status, 'DONE');
+});
+
+test('a squash sha that is not in the base is refused, even when the commit is already fetched', async () => {
+  const { repo, squash, featureHead } = remoteSquash(false);
+  assert.equal(git(repo, 'rev-parse', '--verify', `${squash}^{commit}`), squash);
+  assert.equal(gitStatus(repo, 'merge-base', '--is-ancestor', featureHead, 'main'), 1);
+  assert.equal(gitStatus(repo, 'merge-base', '--is-ancestor', squash, 'main'), 1);
+  const { merge } = mergeChain(repo);
+  const r = await closeDone(merge.id, { merged_sha: squash });
+  assert.equal(r.status, 409);
+  assert.equal(r.json.code, 'merge_not_proven');
+  assert.match(r.json.error ?? '', /is not in main/);
+  assert.notEqual(dbApi.getTask(merge.id)!.status, 'DONE');
+});
+
 test('a branch already in the base closes on the sha of its head', async () => {
   const { repo, featureHead } = makeRepo();
   const { merge } = mergeChain(repo);
