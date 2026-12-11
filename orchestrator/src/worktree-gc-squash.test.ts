@@ -36,6 +36,22 @@ const branchExists = (branch: string): boolean => {
   try { git(repo, 'rev-parse', '--verify', '--quiet', branch); return true; } catch { return false; }
 };
 
+/** True when `sha` is an ancestor of `holder`, or is that commit. */
+const containsSha = (sha: string, holder: string): boolean => {
+  try { git(repo, 'merge-base', '--is-ancestor', sha, holder); return true; } catch { return false; }
+};
+
+/** Shortest unique prefix of at least 7 hex, the shortest close APIs store. */
+function abbreviate(sha: string): string {
+  for (let n = 7; n < sha.length; n++) {
+    const short = sha.slice(0, n);
+    try {
+      if (git(repo, 'rev-parse', '--verify', '--quiet', `${short}^{commit}`) === sha) return short;
+    } catch { /* ambiguous at this length */ }
+  }
+  throw new Error(`no unique abbreviation of ${sha}`);
+}
+
 type SquashOpts = {
   /** Files the task commits. Two, with `partial`, so the squash drops one. */
   files?: number;
@@ -167,4 +183,22 @@ test("a squash that sits only on the remote target is reclaimed", async () => {
   await reconcileStaleWorktrees();
   assertReclaimed(t);
   assert.ok(branchExists('feat/squash-remote'), 'the integration branch itself stays');
+});
+
+test('an abbreviated sha in neither the base nor the remote target keeps the worktree and the branch', async () => {
+  git(repo, 'branch', 'feat/abbrev-unheld', 'main');
+  dbApi.recordIntegration({ repo, branch: 'feat/abbrev-unheld', remote: 'origin', target: 'main', mode: 'pr' });
+  const t = await squashed({ base: 'feat/abbrev-unheld', integrationMode: 'pr' });
+  const parent = git(repo, 'rev-parse', `${t.squash}^`);
+  const abbrev = abbreviate(t.squash);
+  assert.ok(abbrev.length < t.squash.length);
+  db.prepare('UPDATE tasks SET merged_commit_sha = ? WHERE id = ?').run(abbrev, t.id);
+  // The squash object stays reachable by its short id, and nowhere else.
+  git(repo, 'update-ref', 'refs/remotes/origin/main', parent);
+  git(repo, 'reset', '-q', '--hard', parent);
+  assert.equal(containsSha(t.squash, 'feat/abbrev-unheld'), false, 'base does not contain the sha');
+  assert.equal(containsSha(t.squash, 'HEAD'), false, 'HEAD does not contain the sha');
+  assert.equal(containsSha(t.squash, 'refs/remotes/origin/main'), false, 'remote target does not contain the sha');
+  await reconcileStaleWorktrees();
+  assertKept(t);
 });
