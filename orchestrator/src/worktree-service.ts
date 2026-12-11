@@ -66,6 +66,31 @@ export function taskHolders(task: TaskRow): string[] {
   return [task.merged_commit_sha, task.base_branch, 'HEAD'].filter((ref): ref is string => Boolean(ref));
 }
 
+const MERGED_SHA = /^[0-9a-f]{7,64}$/i;
+
+/**
+ * Merge commits the task or its chain recorded. The garbage collector proves
+ * a squash against these, once one of them already sits in a holder. A lookup
+ * that throws yields none: ancestry stays the only proof, and the task's own
+ * sha is still a holder when the caller listed it.
+ */
+export function chainMergedShas(task: TaskRow): string[] {
+  try {
+    const chain = dbApi.listVerificationChain(task.verification_root_id ?? task.id);
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const row of chain) {
+      const sha = row.merged_commit_sha?.trim().toLowerCase() ?? '';
+      if (!MERGED_SHA.test(sha) || seen.has(sha)) continue;
+      seen.add(sha);
+      out.push(sha);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
 // Dispatch must not hand a worktree to a new mission while Git is removing it.
 const detachingWorktrees = new Set<string>();
 
@@ -97,6 +122,7 @@ export async function disposeDoneTaskWorktree(
     path,
     sourceRepo: repo,
     holders: opts.holders ?? taskHolders(task),
+    squashShas: chainMergedShas(task),
     branch,
     gc: opts.gc,
     claim: () => {
