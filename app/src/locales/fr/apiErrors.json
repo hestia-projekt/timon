@@ -279,7 +279,7 @@
     "attachment_invalid": "Pièce jointe invalide.",
     "attachment_not_found": "Pièce jointe introuvable.",
     "attachment_write_failed": "Le fichier n'a pas pu être enregistré. Réessayez.",
-    "sha_invalid": "L'identifiant du commit doit compter de 7 à 40 caractères hexadécimaux.",
+    "sha_invalid": "L'identifiant du commit doit compter de 7 à 40 caractères hexadécimaux, ou 64.",
     "task_not_mergeable": "Seule une tâche code ou merge peut être marquée comme mergée.",
     "task_delete_failed": "La tâche n'a pas pu être supprimée. Réessayez.",
     "series_invalid": "Désignez une série par son identifiant, celui de la mission qui la pilote, ou \"current\".",

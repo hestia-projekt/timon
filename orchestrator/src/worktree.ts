@@ -28,7 +28,7 @@ import { execFileHost, getHost, linkDirectory } from './host/index.js';
 import { execTree } from './host/kill-tree.js';
 import { settingNum } from './settings.js';
 import { purgeShell, unlinkWorktreeLinks } from './worktree-shell.js';
-import { commitCarriesSquash } from './code-gate.js';
+import { commitCarriesSquash, MERGED_SHA_RE } from './code-gate.js';
 import { diskGate, diskGateMessage, type DiskGate } from './disk-gate.js';
 import { invalidateGitReads } from './git-read-cache.js';
 
@@ -680,7 +680,7 @@ async function cleanGeneratedCaches(path: string, check: () => void): Promise<vo
   await exec('git', ['-C', path, 'clean', '-fdq', '--', ...caches], { timeout: 15_000 });
 }
 
-const RAW_SHA = /^[0-9a-f]{7,64}$/i;
+const RAW_SHA = MERGED_SHA_RE;
 
 /** Commit ids among `refs`, lowercased. Branch names are left out. */
 function rawShas(refs: readonly string[]): string[] {
@@ -698,7 +698,7 @@ function rawShas(refs: readonly string[]): string[] {
 /**
  * A recorded merge sha may prove a squash only once it sits in some other
  * holder (the base, the repository HEAD, or the remote target). The sha
- * itself is not that holder. Close APIs store 7 to 40 hex, so a string
+ * itself is not that holder. Close APIs store 7 to 40 hex, or 64, so a string
  * compare with the full id leaves the short form in the list and
  * `containedIn` then resolves it to this same commit. Each holder is
  * resolved, and a raw id of this commit is dropped. Equal tips count: a

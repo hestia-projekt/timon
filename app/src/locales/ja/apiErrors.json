@@ -52,7 +52,7 @@
     "attachment_invalid": "無効な添付ファイルです。",
     "attachment_not_found": "添付ファイルが見つかりません。",
     "attachment_write_failed": "ファイルを保存できませんでした。もう一度お試しください。",
-    "sha_invalid": "コミット ID は 7〜40 文字の 16 進数である必要があります。",
+    "sha_invalid": "コミット ID は 7〜40 文字の 16 進数、または 64 文字である必要があります。",
     "task_not_mergeable": "マージ済みにできるのは code または merge タスクのみです。",
     "task_delete_failed": "タスクを削除できませんでした。もう一度お試しください。",
     "steer_self": "ミッションは自身のターンを方向転換できません。代わりに指示に従って行動してください。",

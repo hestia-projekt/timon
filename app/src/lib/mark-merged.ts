@@ -7,7 +7,7 @@
 
 import { apiErrorMessageOrNull } from '@/lib/api-error';
 
-const COMMIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
+const COMMIT_SHA_RE = /^(?:[0-9a-f]{7,40}|[0-9a-f]{64})$/i;
 
 export function isCommitSha(value: string): boolean {
   return COMMIT_SHA_RE.test(value.trim());

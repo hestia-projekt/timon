@@ -21,11 +21,14 @@ test('a done code task offers it only while its chain has not landed', () => {
   assert.equal(canMarkMerged({ type: 'review', status: 'DONE', awaiting_merge: true }), false);
 });
 
-test('a commit sha is 7 to 40 hex characters, spaces around ignored', () => {
+test('a commit sha is 7 to 40 hex characters, or 64, spaces around ignored', () => {
   assert.equal(isCommitSha(' bcd02520 '), true);
   assert.equal(isCommitSha('a'.repeat(40)), true);
+  assert.equal(isCommitSha('a'.repeat(64)), true);
   assert.equal(isCommitSha('abc12'), false);
   assert.equal(isCommitSha('a'.repeat(41)), false);
+  assert.equal(isCommitSha('a'.repeat(63)), false);
+  assert.equal(isCommitSha('a'.repeat(65)), false);
   assert.equal(isCommitSha('main'), false);
 });
 

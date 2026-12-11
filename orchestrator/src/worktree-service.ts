@@ -6,6 +6,7 @@
  */
 import { existsSync } from 'node:fs';
 import { loadConfig } from './agent.js';
+import { MERGED_SHA_RE } from './code-gate.js';
 import { dbApi, type TaskRow } from './db.js';
 import { liveTaskHolder } from './task-launch-guard.js';
 import { taskWorkspaceRefusal } from './task-workspace.js';
@@ -66,8 +67,6 @@ export function taskHolders(task: TaskRow): string[] {
   return [task.merged_commit_sha, task.base_branch, 'HEAD'].filter((ref): ref is string => Boolean(ref));
 }
 
-const MERGED_SHA = /^[0-9a-f]{7,64}$/i;
-
 /**
  * Merge commits the task or its chain recorded. The garbage collector proves
  * a squash against these, once one of them already sits in a holder. A lookup
@@ -81,7 +80,7 @@ export function chainMergedShas(task: TaskRow): string[] {
     const out: string[] = [];
     for (const row of chain) {
       const sha = row.merged_commit_sha?.trim().toLowerCase() ?? '';
-      if (!MERGED_SHA.test(sha) || seen.has(sha)) continue;
+      if (!MERGED_SHA_RE.test(sha) || seen.has(sha)) continue;
       seen.add(sha);
       out.push(sha);
     }

@@ -578,7 +578,7 @@ const CLOSING_ISSUE_LIMIT = 20;
 const LABEL_FILTER_LIMIT = 50;
 
 const GITHUB_REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
-const COMMIT_SHA = /^[0-9a-f]{40,64}$/;
+const COMMIT_SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 /** Lines and characters kept of a failed check's log: its end, where the error is. */
 export const CHECK_LOG_TAIL_LINES = 150;
@@ -1523,7 +1523,7 @@ export function gitTransport(repo: string, runners: ForgeRunners = {}): GitTrans
       if (result.code !== 0) return { ok: false, reason: failure(result, 'reading the remote').reason };
       const line = result.stdout.split('\n').map((l) => l.trim()).find((l) => l.endsWith(`\trefs/heads/${branch}`));
       const sha = line?.split('\t')[0] ?? null;
-      if (sha !== null && !/^[0-9a-f]{40,64}$/.test(sha)) return { ok: false, reason: 'the remote answered something that is not a commit' };
+      if (sha !== null && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(sha)) return { ok: false, reason: 'the remote answered something that is not a commit' };
       return { ok: true, sha };
     },
     async fetchBranch(url, branch, into) {

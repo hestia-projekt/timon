@@ -10,7 +10,7 @@ import { z } from 'zod';
 import { AgentConfig, isRunning, killAgent, listAgents } from '../../agent.js';
 import { backendIdForModel, catalogClaimsModel } from '../../backends/catalog.js';
 import { asBackendName, backendCatalog } from '../../backends/index.js';
-import { codeCloseRefusal, effectiveMergeSha, evaluateCodeDone, inspectGitBranch, mergeCloseRefusal, pullRequestCloseRefusal, shaInBase, taskRepo } from '../../code-gate.js';
+import { codeCloseRefusal, effectiveMergeSha, evaluateCodeDone, inspectGitBranch, MERGED_SHA_RE, mergeCloseRefusal, pullRequestCloseRefusal, shaInBase, taskRepo } from '../../code-gate.js';
 export { codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal, pullRequestCloseRefusal } from '../../code-gate.js';
 import { config } from '../../config/load.js';
 import { FALLBACK_SCOPES, TASK_TYPES, db, dbApi, isCodeOnlyPipeline, isFallbackScope, isTaskType, normalizeTaskStatusInput, rowVisible, type MissionRunnerRow, type TaskDeleteOutcome, type TaskDeleteResult, type TaskRow, type TaskType } from '../../db.js';
@@ -443,10 +443,6 @@ function parseTodoLink(
   }
   return { ok: true, value: parsed.data };
 }
-
-/** Acceptable merge sha: 7 to 40 hex. Below 7, the abbreviated sha git
- *  shows everywhere proves nothing. */
-const MERGED_SHA_RE = /^[0-9a-f]{7,40}$/i;
 
 /** Ceiling of the human summary shown on a return card. Clamped, never
  *  refused: closing is the gesture that must not fail. */
@@ -1433,7 +1429,7 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
     }
     if (body.merged_sha !== undefined) {
       if (typeof body.merged_sha !== 'string' || !MERGED_SHA_RE.test(body.merged_sha)) {
-        res.status(400).json(apiError('sha_invalid', 'merged_sha must be 7-40 hex chars'));
+        res.status(400).json(apiError('sha_invalid', 'merged_sha must be 7-40 hex characters, or 64'));
         return;
       }
       const shaRefusal = mergedShaRefusal(task, body.merged_sha);
@@ -1481,7 +1477,7 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
     if (!parsed.ok) { res.status(400).json(apiError('task_body_invalid', parsed.error, { detail: parsed.error })); return; }
     const rawSha = parsed.value.sha;
     if (typeof rawSha !== 'string' || !MERGED_SHA_RE.test(rawSha)) {
-      res.status(400).json(apiError('sha_invalid', 'sha must be a commit id (7 to 40 hex characters).'));
+      res.status(400).json(apiError('sha_invalid', 'sha must be a commit id (7-40 hex characters, or 64).'));
       return;
     }
     const scope = scopedDb(viewerFromRequest(req));
@@ -1776,8 +1772,8 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
     // comes before the first write, so a 400 or 409 leaves the task untouched.
     const sha = typeof body.merged_commit_sha === 'string' ? body.merged_commit_sha : null;
     if (sha !== null) {
-      if (!/^[0-9a-f]{7,40}$/i.test(sha)) {
-        res.status(400).json(apiError('sha_invalid', 'merged_commit_sha must be 7-40 hex chars'));
+      if (!MERGED_SHA_RE.test(sha)) {
+        res.status(400).json(apiError('sha_invalid', 'merged_commit_sha must be 7-40 hex characters, or 64'));
         return;
       }
       const shaRefusal = mergedShaRefusal(task, sha);

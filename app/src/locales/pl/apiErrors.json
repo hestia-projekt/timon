@@ -52,7 +52,7 @@
     "attachment_invalid": "Nieprawidłowy załącznik.",
     "attachment_not_found": "Nie znaleziono załącznika.",
     "attachment_write_failed": "Nie udało się zapisać pliku. Spróbuj ponownie.",
-    "sha_invalid": "Identyfikator commita musi mieć od 7 do 40 znaków szesnastkowych.",
+    "sha_invalid": "Identyfikator commita musi mieć od 7 do 40 znaków szesnastkowych albo 64.",
     "task_not_mergeable": "Tylko zadanie typu code lub merge może zostać oznaczone jako scalone.",
     "task_delete_failed": "Nie udało się usunąć zadania. Spróbuj ponownie.",
     "steer_self": "Misja nie może przekierować własnej tury: wykonaj polecenie.",

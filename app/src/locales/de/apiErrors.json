@@ -52,7 +52,7 @@
     "attachment_invalid": "Ungültiger Anhang.",
     "attachment_not_found": "Anhang nicht gefunden.",
     "attachment_write_failed": "Die Datei konnte nicht gespeichert werden. Bitte versuche es erneut.",
-    "sha_invalid": "Die Commit-ID muss 7 bis 40 Hexadezimalzeichen haben.",
+    "sha_invalid": "Die Commit-ID muss 7 bis 40 Hexadezimalzeichen haben, oder 64.",
     "task_not_mergeable": "Nur eine Code- oder Merge-Aufgabe kann als gemergt markiert werden.",
     "task_delete_failed": "Die Aufgabe konnte nicht gelöscht werden. Bitte versuche es erneut.",
     "steer_self": "Eine Mission kann ihren eigenen Turn nicht umlenken: Setze die Anweisung stattdessen um.",

@@ -27,7 +27,7 @@ export const parseTaskCloseBody = strictParser({
   reason: z.string().optional(),
   blocked_reason: z.string().optional(),
   verdict: z.unknown().optional(),
-  /** Hex shape and base checked by the route. */
+  /** Shape and base checked by the route: 7–40 hex characters, or 64. */
   merged_sha: z.unknown().optional(),
   /** Clamped or ignored by `parseSummary`: a closing never fails on its summary. */
   summary: z.unknown().optional(),
@@ -35,13 +35,14 @@ export const parseTaskCloseBody = strictParser({
 
 /** `POST /api/tasks/:id/mark-merged` — the board's "Merged outside Timon". */
 export const parseMarkMergedBody = strictParser({
-  /** Hex shape checked by the route, with its own message. */
+  /** Shape checked by the route, with its own message: 7–40 hex characters, or 64. */
   sha: z.unknown().optional(),
   comment: z.string().max(4000).optional(),
 });
 
 /** `POST /api/tasks/:id/merged-sha` — `timon task done --merged-sha`. */
 export const parseMergedShaBody = strictParser({
+  /** Shape checked by the route: 7–40 hex characters, or 64. */
   sha: z.unknown().optional(),
 });
 

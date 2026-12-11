@@ -5,6 +5,13 @@ import { integrationOfTask } from './chain-landing.js';
 import { localTargetOf } from './git-integration.js';
 import { db, dbApi, isCodeOnlyPipeline, type TaskRow } from './db.js';
 
+/**
+ * A merge sha a close may record. An abbreviated id is 7 to 40 hex
+ * characters: below 7, the short form git shows proves nothing. A SHA-256
+ * repository's full id is 64. A length in between is neither.
+ */
+export const MERGED_SHA_RE = /^(?:[0-9a-f]{7,40}|[0-9a-f]{64})$/i;
+
 /** Null distinguishes an unavailable inspection from an empty branch. */
 export type GitInspection = {
   commitCount: number | null;
@@ -77,7 +84,7 @@ export function inspectGitBranch(
       if (!mergedSha) return unknown;
       const base = git(['rev-parse', '--verify', '--end-of-options', `${baseBranch}^{commit}`]);
       if (base.code !== 0) return unknown;
-      if (!/^[0-9a-f]{7,40}$/i.test(mergedSha)) return { ...unknown, mergedIntoBase: false };
+      if (!MERGED_SHA_RE.test(mergedSha)) return { ...unknown, mergedIntoBase: false };
       const commit = git(['rev-parse', '--verify', '--end-of-options', `${mergedSha}^{commit}`]);
       if (commit.code !== 0) return { ...unknown, mergedIntoBase: false };
       const ancestor = git(['merge-base', '--is-ancestor', commit.stdout.trim(), base.stdout.trim()]);
@@ -112,7 +119,7 @@ export function shaInBase(
   baseBranch: string | null,
   sha: string,
 ): 'contained' | 'not_contained' | 'unknown' {
-  if (!repoPath || !baseBranch || !existsSync(repoPath) || !/^[0-9a-f]{7,40}$/i.test(sha)) return 'unknown';
+  if (!repoPath || !baseBranch || !existsSync(repoPath) || !MERGED_SHA_RE.test(sha)) return 'unknown';
   try {
     const git = (args: string[]) => getHost().exec('git', args, {
       cwd: repoPath,
@@ -442,7 +449,7 @@ export function branchWork(repoPath: string | null, branch: string | null): Bran
     const log = git(['reflog', 'show', '--format=%H %gs', `refs/heads/${branch}`, '--']);
     const entries = log.code === 0
       ? log.stdout.trim().split('\n')
-        .map((l) => /^([0-9a-f]{40}) (.*)$/i.exec(l))
+        .map((l) => /^((?:[0-9a-f]{40}|[0-9a-f]{64})) (.*)$/i.exec(l))
         .filter((m): m is RegExpExecArray => m !== null)
       : [];
     // Newest first. A refresh that fast-forwarded the branch onto its base put

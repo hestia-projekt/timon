@@ -19,7 +19,7 @@ Closing a task as done. `comment` is required: the pilot and the board read it.
 
 > `optional` **mergedSha?**: `string`
 
-7–40 hex chars; a `merge` task cannot be closed without it.
+7–40 hex characters, or 64; a `merge` task cannot be closed without it.
 
 ***
 
