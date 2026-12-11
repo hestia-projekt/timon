@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { getHost } from './host/index.js';
+import { gitVersionAtLeast, parseGitVersion } from './host/forge-scratch.js';
 import { loadConfig } from './agent-config.js';
 import { integrationOfTask } from './chain-landing.js';
 import { localTargetOf } from './git-integration.js';
@@ -129,7 +130,7 @@ export function shaInBase(
   }
 }
 
-type Git = (args: string[]) => { code: number; stdout: string };
+type Git = (args: string[]) => { code: number; stdout: string; stderr: string; timedOut?: boolean };
 
 function gitIn(repoPath: string): Git {
   return (args) => getHost().exec('git', args, {
@@ -151,27 +152,55 @@ let forcedWriteTree: boolean | undefined;
 let probedWriteTree: boolean | undefined;
 let gcGitWarned = false;
 
-/** Test seam. `null` clears the injection and the one-shot collector log. */
+/** Test seam. `null` clears the injection, the remembered probe and the one-shot collector log. */
 export function injectMergeTreeWriteTreeSupport(supported: boolean | null): void {
   forcedWriteTree = supported === null ? undefined : supported;
+  if (supported === null) probedWriteTree = undefined;
   gcGitWarned = false;
 }
 
+/** What one `git version` line says about `merge-tree --write-tree`. Undefined when git did not print a version. */
+export function writeTreeSupportFromVersion(text: string): boolean | undefined {
+  const parsed = parseGitVersion(text);
+  if (!parsed) return undefined;
+  return gitVersionAtLeast(parsed);
+}
+
+type ProbeResult = { code: number; stdout: string; stderr?: string; timedOut?: boolean } | null;
+
 /**
- * `git merge-tree --write-tree` exists since Git 2.38. The help text is the
- * probe: there is no older fallback. The answer is cached for the process.
+ * Applies one probe answer. Only a version git actually printed is an answer,
+ * and only "not supported" is remembered: Git older than 2.38 has no
+ * `--write-tree`, which will not change for this process. A supported version
+ * is not remembered. A timeout, a non-zero exit, or text that is not a version
+ * is not an answer either, so the next call asks again instead of refusing
+ * every squash until the daemon restarts.
+ */
+export function rememberMergeTreeProbe(result: ProbeResult): boolean {
+  if (forcedWriteTree !== undefined) return forcedWriteTree;
+  if (probedWriteTree === false) return false;
+  const text = result && !result.timedOut && result.code === 0
+    ? `${result.stdout}\n${result.stderr ?? ''}`
+    : '';
+  const answer = text ? writeTreeSupportFromVersion(text) : undefined;
+  if (answer === false) probedWriteTree = false;
+  return answer === true;
+}
+
+/**
+ * `git merge-tree --write-tree` exists since Git 2.38. The version is the
+ * probe: there is no older fallback. See {@link rememberMergeTreeProbe} for
+ * what is remembered.
  */
 export function mergeTreeWriteTreeSupported(repoPath?: string | null): boolean {
   if (forcedWriteTree !== undefined) return forcedWriteTree;
-  if (probedWriteTree !== undefined) return probedWriteTree;
+  if (probedWriteTree === false) return false;
   try {
     const cwd = repoPath && existsSync(repoPath) ? repoPath : process.cwd();
-    const help = gitIn(cwd)(['merge-tree', '-h']);
-    probedWriteTree = help.stdout.includes('--write-tree');
+    return rememberMergeTreeProbe(gitIn(cwd)(['version']));
   } catch {
-    probedWriteTree = false;
+    return false;
   }
-  return probedWriteTree;
 }
 
 /** The collector says it once per process, however many tasks it skips. */
@@ -718,10 +747,17 @@ export function parseMergedSourceHeads(raw: string | null | undefined): string[]
 /**
  * Writes the source heads when the squash proof just accepted `sha`.
  * Ancestry, a refusal, and a close that proved nothing leave the column alone:
- * the collector keeps those worktrees.
+ * the collector keeps those worktrees. `decided` is the guard's own result,
+ * so a close that already proved the sha does not prove it again. Without it
+ * the proof runs here, and a refusal still writes nothing: a caller that must
+ * close anyway (a merge marked by hand) is not turned down.
  */
-export function recordAcceptedSquashHeads(task: TaskRow, sha: string | null): void {
-  const decision = mergeCloseDecision(task, sha);
+export function recordAcceptedSquashHeads(
+  task: TaskRow,
+  sha: string | null,
+  decided?: { refusal: string | null; sourceHeads: readonly string[] },
+): void {
+  const decision = decided ?? mergeCloseDecision(task, sha);
   if (decision.refusal || decision.sourceHeads.length === 0) return;
   dbApi.setTaskMergedSourceHeads(task.id, JSON.stringify(decision.sourceHeads));
 }

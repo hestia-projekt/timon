@@ -138,3 +138,42 @@ test('code-self: inspect actual merge ancestry, not commits ahead of base', (t) 
   assert.equal(idle.integratedCommits, 0);
   assert.match(evaluateCodeDone({ ...task, branch_name: 'idle', pipeline: 'full', merged_commit_sha: null }, idle)!, /NO commits/);
 });
+
+test('the squash probe remembers only a version that is certainly too old', async () => {
+  const gate = await import('./code-gate.js');
+  const { injectMergeTreeWriteTreeSupport, rememberMergeTreeProbe, writeTreeSupportFromVersion, mergeTreeWriteTreeSupported } = gate;
+  const version = (text: string) => ({ code: 0, stdout: text, stderr: '' });
+  const timeout = { code: 1, stdout: '', stderr: 'timed out', timedOut: true };
+  const crashed = { code: 1, stdout: '', stderr: 'git failed' };
+
+  injectMergeTreeWriteTreeSupport(null);
+  try {
+    assert.equal(writeTreeSupportFromVersion('git version 2.37.1'), false);
+    assert.equal(writeTreeSupportFromVersion('git version 2.38.0'), true);
+    assert.equal(writeTreeSupportFromVersion('git version 2.43.0'), true);
+    assert.equal(writeTreeSupportFromVersion('not a version'), undefined);
+
+    assert.equal(rememberMergeTreeProbe(timeout), false);
+    assert.equal(rememberMergeTreeProbe(version('git version 2.43.0\n')), true, 'a timeout is not remembered');
+
+    assert.equal(rememberMergeTreeProbe(crashed), false);
+    assert.equal(rememberMergeTreeProbe(version('git version 2.43.0\n')), true, 'a non-zero exit is not remembered');
+
+    assert.equal(rememberMergeTreeProbe(version('not a version\n')), false);
+    assert.equal(rememberMergeTreeProbe(version('git version 2.43.0\n')), true, 'unparsed text is not remembered');
+
+    assert.equal(rememberMergeTreeProbe(version('git version 2.37.1\n')), false);
+    assert.equal(rememberMergeTreeProbe(version('git version 2.43.0\n')), false, 'git older than 2.38 is remembered');
+    injectMergeTreeWriteTreeSupport(null);
+
+    assert.equal(rememberMergeTreeProbe(version('git version 2.38.0\n')), true);
+    assert.equal(rememberMergeTreeProbe(timeout), false, 'a supported version is not remembered');
+    assert.equal(rememberMergeTreeProbe(version('git version 2.43.0\n')), true);
+
+    assert.equal(mergeTreeWriteTreeSupported(), true);
+    assert.equal(rememberMergeTreeProbe(timeout), false, 'the live probe does not remember a supported git');
+    assert.equal(rememberMergeTreeProbe(version('git version 2.43.0\n')), true);
+  } finally {
+    injectMergeTreeWriteTreeSupport(null);
+  }
+});
