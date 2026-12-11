@@ -17,15 +17,21 @@
  *
  * ## The absolute guard
  *
- * A branch whose commits are not already present in the base is NEVER
- * deleted. A lingering worktree costs a few MB; deleted work
- * does not come back. Any unintegrated branch is left in place and reported,
- * whatever its age or the status of its task.
+ * A branch is deleted only once its work is in the base, or in the fetched
+ * copy of that base. Ancestry is the first proof. A squash has none: the
+ * merge sha recorded on the task or its chain must itself sit in that base,
+ * and `commitCarriesSquash` (the close guard's tree proof, not a second one)
+ * must show that the sha is exactly the worktree's HEAD — or the branch tip,
+ * once the folder is gone. A git error or a timeout keeps the work. The other
+ * guards are unchanged: a task that is not DONE, one still inside the grace,
+ * and a branch a task that is not DONE still names. A lingering worktree
+ * costs a few MB; deleted work does not come back.
  */
 import { existsSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { loadConfig } from './agent.js';
-import { dbApi } from './db.js';
+import { commitCarriesSquash } from './code-gate.js';
+import { dbApi, type TaskRow } from './db.js';
 import { settingBool, settingInt } from './settings.js';
 import { WORKTREES_ROOT, disposeWorktree } from './worktree.js';
 import { classifyOrphan, isWithinGrace } from './worktree-gc-guards.js';
@@ -35,8 +41,9 @@ import { execFileHost } from './host/index.js';
 const exec = execFileHost;
 
 /** Is the work of `branch` already contained in `base`?
- *  `merge-base --is-ancestor` exits 0 if so — it is the only question that
- *  matters before deleting anything. */
+ *  `merge-base --is-ancestor` exits 0 if so. A git error counts as no: an
+ *  orphan has no merge sha to prove any other way, and a failure must not
+ *  delete it. Task branches go through {@link taskLanded} instead. */
 async function isMergedInto(repo: string, branch: string, base: string): Promise<boolean> {
   try {
     await exec('git', ['-C', repo, 'merge-base', '--is-ancestor', branch, base], { timeout: 5000 });
@@ -87,6 +94,153 @@ function repoOfAgent(agentName: string): string | null {
   }
 }
 
+type Probe = 'yes' | 'no' | 'unknown';
+
+/** `unknown` on any exit other than 0 or 1, and on a timeout: fail closed. */
+async function ancestry(repo: string, ancestor: string, descendant: string): Promise<Probe> {
+  try {
+    await exec('git', ['-C', repo, 'merge-base', '--is-ancestor', '--end-of-options', ancestor, descendant], { timeout: 5000 });
+    return 'yes';
+  } catch (err) {
+    const e = err as { code?: number; timedOut?: boolean };
+    return e.timedOut || e.code !== 1 ? 'unknown' : 'no';
+  }
+}
+
+/** A ref git does not have is `missing`. A timeout or any other failure is `error`. */
+async function resolveRef(repo: string, ref: string): Promise<{ sha: string } | { missing: true } | { error: true }> {
+  try {
+    const r = await exec(
+      'git',
+      ['-C', repo, 'rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`],
+      { timeout: 5000 },
+    );
+    const sha = r.stdout.trim().toLowerCase();
+    return /^[0-9a-f]{40}$/.test(sha) ? { sha } : { missing: true };
+  } catch (err) {
+    const e = err as { code?: number; timedOut?: boolean };
+    return !e.timedOut && e.code === 1 ? { missing: true } : { error: true };
+  }
+}
+
+/** Is `tip` an ancestor of one of `holders`? A holder git does not know is skipped. */
+async function contained(repo: string, tip: string, holders: readonly string[]): Promise<Probe> {
+  let unknown = false;
+  const seen = new Set<string>();
+  for (const holder of holders) {
+    const resolved = await resolveRef(repo, holder);
+    if ('error' in resolved) return 'unknown';
+    if ('missing' in resolved || seen.has(resolved.sha)) continue;
+    seen.add(resolved.sha);
+    if (tip === resolved.sha) return 'yes';
+    const answer = await ancestry(repo, tip, resolved.sha);
+    if (answer === 'yes') return 'yes';
+    if (answer === 'unknown') unknown = true;
+  }
+  return unknown ? 'unknown' : 'no';
+}
+
+/** Branch name of a remote-tracking ref (`origin/main`, or `origin/feature/main`), ignoring `HEAD`. */
+function remoteBranch(ref: string): string | null {
+  const prefix = 'refs/remotes/';
+  if (!ref.startsWith(prefix)) return null;
+  const rest = ref.slice(prefix.length);
+  const slash = rest.indexOf('/');
+  if (slash <= 0) return null;
+  const branch = rest.slice(slash + 1);
+  return branch && branch !== 'HEAD' ? branch : null;
+}
+
+/** Remote-tracking copies of `base`. `error` when git could not list them. */
+async function remoteCopies(repo: string, base: string | null): Promise<string[] | 'error'> {
+  if (!base || base.startsWith('-')) return [];
+  try {
+    const r = await exec('git', ['-C', repo, 'for-each-ref', '--format=%(refname)', 'refs/remotes'], { timeout: 5000 });
+    return r.stdout.split(/\r?\n/).map((line) => line.trim()).filter((ref) => remoteBranch(ref) === base);
+  } catch {
+    return 'error';
+  }
+}
+
+/** The merge shas of `task` and of its code → review → merge chain. Null when the database could not be read. */
+function chainShas(task: TaskRow): string[] | null {
+  try {
+    const shas = new Set<string>();
+    const take = (row: TaskRow | undefined) => {
+      const sha = row?.merged_commit_sha?.trim();
+      if (sha) shas.add(sha);
+    };
+    take(task);
+    for (const member of dbApi.listVerificationChain(task.verification_root_id ?? task.id)) take(member);
+    return [...shas];
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Where a recorded sha has to sit before it may prove a squash: the task's
+ * base, or a fetched copy of that base. With no base, the repository's HEAD.
+ * `unknown` when git could not say — that is not a landing.
+ */
+async function shaLanded(repo: string, sha: string, base: string | null): Promise<Probe> {
+  const local = await contained(repo, sha, base ? [base] : ['HEAD']);
+  if (local !== 'no') return local;
+  const remotes = await remoteCopies(repo, base);
+  if (remotes === 'error') return 'unknown';
+  if (remotes.length === 0) return 'no';
+  return contained(repo, sha, remotes);
+}
+
+/** The worktree's real HEAD, or the branch tip when the folder is gone.
+ *  `gone`: nothing left on disk. `null`: git could not say, so keep it. */
+async function tipOf(repo: string, task: TaskRow): Promise<string | 'gone' | null> {
+  if (task.worktree_path && existsSync(task.worktree_path)) {
+    const head = await resolveRef(task.worktree_path, 'HEAD');
+    return 'sha' in head ? head.sha : null;
+  }
+  if (!task.branch_name) return 'gone';
+  const tip = await resolveRef(repo, `refs/heads/${task.branch_name}`);
+  if ('sha' in tip) return tip.sha;
+  return 'missing' in tip ? 'gone' : null;
+}
+
+/**
+ * May the GC drop this task's worktree and branch?
+ *
+ * Ancestry of the real HEAD (the branch tip, once the folder is gone) into
+ * the base, the repository's HEAD, or a recorded merge sha. When that answers
+ * no, a sha that itself sits in the base or its fetched copy can still be a
+ * squash of that HEAD: the close guard's tree proof, fail closed.
+ */
+async function taskLanded(repo: string, task: TaskRow): Promise<boolean> {
+  try {
+    const tip = await tipOf(repo, task);
+    if (tip === 'gone') return true;
+    if (tip === null) return false;
+
+    const inBase = await contained(repo, tip, [...(task.base_branch ? [task.base_branch] : []), 'HEAD']);
+    if (inBase === 'yes') return true;
+    if (inBase === 'unknown') return false;
+
+    const shas = chainShas(task);
+    if (!shas || shas.length === 0) return false;
+    const inSha = await contained(repo, tip, shas);
+    if (inSha === 'yes') return true;
+    if (inSha === 'unknown') return false;
+
+    for (const sha of shas) {
+      const landed = await shaLanded(repo, sha, task.base_branch);
+      if (landed === 'unknown') return false;
+      if (landed !== 'yes') continue;
+      if (commitCarriesSquash(repo, [tip], sha)) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 async function branchExists(repo: string, branch: string): Promise<boolean> {
   try {
     await exec('git', ['-C', repo, 'rev-parse', '--verify', branch], { timeout: 5000 });
@@ -119,11 +273,9 @@ async function collectFromTasks(graceMs: number, now: number): Promise<Outcome> 
     const repo = repoOfAgent(task.agent_name);
     if (!repo) continue;
 
-    // A recorded merge sha is proof of integration, including when the
-    // branch has already disappeared or the base was rewritten since.
-    const integrated = task.merged_commit_sha
-      ? true
-      : await isIntegrated(repo, task.branch_name, task.base_branch);
+    // A recorded sha is not proof by itself: the worktree's HEAD has to be
+    // inside it, or the sha has to be a squash of that HEAD and sit in the base.
+    const integrated = await taskLanded(repo, task);
 
     if (!integrated) {
       out.kept += 1;
@@ -192,9 +344,7 @@ async function collectDetachedBranches(graceMs: number, now: number): Promise<Ou
     const repo = repoOfAgent(task.agent_name);
     if (!repo) continue;
 
-    const integrated = task.merged_commit_sha
-      ? true
-      : await isIntegrated(repo, task.branch_name, task.base_branch);
+    const integrated = await taskLanded(repo, task);
     if (!integrated) {
       out.kept += 1;
       continue;
