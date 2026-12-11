@@ -244,6 +244,21 @@ function carriesSquash(git: Git, heads: readonly string[], commit: string): bool
   return produced !== null && produced === commitTree;
 }
 
+/**
+ * Whether `commit` is a clean squash of every `head` in `repoPath`.
+ * The same proof {@link evaluateMergeClose} uses: one implementation, so the
+ * garbage collector cannot drift from the close guard. False when the trees
+ * differ, the diff is empty, the merge conflicts, or git cannot run the check.
+ */
+export function commitCarriesSquash(repoPath: string, heads: readonly string[], commit: string): boolean {
+  if (!repoPath || !commit || heads.length === 0 || !existsSync(repoPath)) return false;
+  try {
+    return carriesSquash(gitIn(repoPath), heads, commit);
+  } catch {
+    return false;
+  }
+}
+
 /** What the closing of a `merge` task could prove about the branches it integrates. */
 export type MergeCloseVerdict = {
   /** Why DONE must be refused; null when nothing was disproved. */

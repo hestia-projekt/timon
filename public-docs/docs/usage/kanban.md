@@ -326,6 +326,8 @@ Only close work after it is actually complete. A `code-self` task requires the f
 
 Timon checks a `merge` task before closing it as done: the merge SHA must be in its base branch, it must be this task's landing of the integrated branches, and it must not be recorded already on another task. The landing is each branch head being an ancestor of that SHA or, for a squash merge (including one made on GitHub), the SHA's tree being the clean integration of every source branch that is not already in the base onto that commit's parent, whitespace included. Several of those branches may land as one squash; the tree then has to carry all of them and nothing else. Otherwise the closing is refused with what to do, and a squash that could not be checked is not reported as never merged. When the branch was already in the base before the merge task started, close it with the full SHA of the branch head. Close a squash with the full SHA of the squash commit, once that commit is in the local base.
 
+Timon uses that same check when it removes a finished task's worktree and branch. A squash-merged branch is removed once the squash commit is in the task's base, or in the copy of that base last fetched from a remote, and the commit's tree is exactly the branch. A commit added on the branch after the squash, a squash that carries only part of the branch, and a check Git could not finish all leave the worktree and the branch in place.
+
 Add `--summary "…"` (or the `summary` field of `kanban_mark_as_done`): one or two plain sentences saying what changed, for the person reading the chat. The comment stays the full report for the orchestrator.
 
 ## Task returns in the chat
@@ -364,7 +366,7 @@ Timon refuses a commit that your local copy of the repository has and that is no
 
 ## Detach a task's worktree
 
-A pending or blocked task that has a worktree shows **Detach the worktree** in its editor. It removes the task's working folder and keeps its branch with its commits; when the task runs again, it gets a new folder on that same branch. Timon refuses it while the task is running, and Git refuses a folder that still has uncommitted changes: commit or discard them first. Once the task is done and its work merged, Timon deletes that branch, as it does for any finished task.
+A pending or blocked task that has a worktree shows **Detach the worktree** in its editor. It removes the task's working folder and keeps its branch with its commits; when the task runs again, it gets a new folder on that same branch. Timon refuses it while the task is running, and Git refuses a folder that still has uncommitted changes: commit or discard them first. Once the task is done and its work merged, including by a squash whose tree matches the branch, Timon deletes that branch and its worktree, as it does for any finished task. A commit added after that squash, or a squash that does not carry the whole branch, keeps them.
 
 ## Delete a task
 

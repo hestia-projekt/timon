@@ -294,7 +294,7 @@ export const SETTINGS: SettingDef[] = [
   // ── Worktrees (garbage collection of task branches) ───────────────────
   { key: 'TIMON_WORKTREE_GC_ENABLED', type: 'bool', default: true, group: 'Worktrees',
     label: 'Automatic worktree cleanup',
-    description: "Deletes the worktree and branch of a DONE task whose work is already integrated into the base. A branch that is not integrated is NEVER deleted, whatever the age of the task." },
+    description: "Deletes the worktree and branch of a DONE task whose work is already in the base. A squash counts when its tree is exactly that work and the squash commit is in the base, or in the copy of the base last fetched. A branch that is not integrated is NEVER deleted, whatever the age of the task." },
   { key: 'TIMON_WORKTREE_GC_GRACE_MIN', type: 'int', default: 30, group: 'Worktrees', unit: 'min',
     label: 'Grace before cleanup', advanced: true,
     description: "Delay after a task closes before its worktree becomes a candidate. Gives the merger and the following doc task time to work in it." },
